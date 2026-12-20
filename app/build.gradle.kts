@@ -138,3 +138,25 @@ dependencies {
   // "ksp"(libs.androidx.room.compiler)
   // "ksp"(libs.moshi.kotlin.codegen)
 }
+
+val copyDebugApk = tasks.register("copyDebugApk") {
+  val sourceApk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk")
+  val destApk = rootProject.layout.projectDirectory.file("app-debug.apk")
+  inputs.file(sourceApk)
+  outputs.file(destApk)
+  mustRunAfter("packageDebug", "createDebugApkListingFileRedirect")
+  doLast {
+    val src = sourceApk.get().asFile
+    val dst = destApk.asFile
+    if (src.exists()) {
+      src.copyTo(dst, overwrite = true)
+    }
+  }
+}
+
+tasks.configureEach {
+  if (name == "assembleDebug") {
+    finalizedBy(copyDebugApk)
+  }
+}
+

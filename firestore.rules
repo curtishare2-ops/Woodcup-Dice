@@ -1,0 +1,204 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared hardened helper primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidPlayerProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40 &&
+             data.gamesPlayed is int && data.gamesPlayed >= 0 && data.gamesPlayed <= 1000000 &&
+             data.wins is int && data.wins >= 0 && data.wins <= data.gamesPlayed &&
+             data.highScore is int && data.highScore >= 0 && data.highScore <= 2500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidScoreMap(m) {
+      return m is map && m.size() <= 13 &&
+             m.keys().hasOnly([
+               'ONES', 'TWOS', 'THREES', 'FOURS', 'FIVES', 'SIXES',
+               'THREE_OF_A_KIND', 'FOUR_OF_A_KIND', 'FULL_HOUSE',
+               'SMALL_STRAIGHT', 'LARGE_STRAIGHT', 'WOODEN_FIVE', 'CHANCE'
+             ]);
+    }
+
+    function isValidMatch(data) {
+      return data.hostId is string && data.hostId.size() >= 1 && data.hostId.size() <= 128 &&
+             data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 40 &&
+             (!('guestId' in data) || (data.guestId is string && data.guestId.size() >= 1 && data.guestId.size() <= 128)) &&
+             (!('guestName' in data) || (data.guestName is string && data.guestName.size() >= 1 && data.guestName.size() <= 40)) &&
+             data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 2 &&
+             (data.memberUids.size() == 0 || data.memberUids[0] is string) &&
+             data.hostId in data.memberUids &&
+             data.status in ['waiting', 'active', 'finished', 'abandoned'] &&
+             data.roomCode is string && data.roomCode.size() == 6 && data.roomCode.matches('^[A-Z0-9]{6}$') &&
+             data.openLobby is bool &&
+             data.currentTurnUid is string && data.currentTurnUid in data.memberUids &&
+             data.roundNumber is int && data.roundNumber >= 1 && data.roundNumber <= 13 &&
+             data.rollsLeft is int && data.rollsLeft >= 0 && data.rollsLeft <= 3 &&
+             data.diceValues is list && data.diceValues.size() == 5 &&
+             data.diceValues[0] is int &&
+             data.heldMask is list && data.heldMask.size() == 5 &&
+             data.heldMask[0] is bool &&
+             data.rollNonce is int && data.rollNonce >= 0 && data.rollNonce <= 100000 &&
+             isValidScoreMap(data.hostScores) &&
+             isValidScoreMap(data.guestScores) &&
+             data.hostFiveBonus is int && data.hostFiveBonus >= 0 && data.hostFiveBonus <= 12 &&
+             data.guestFiveBonus is int && data.guestFiveBonus >= 0 && data.guestFiveBonus <= 12 &&
+             data.hostTotal is int && data.hostTotal >= 0 && data.hostTotal <= 2500 &&
+             data.guestTotal is int && data.guestTotal >= 0 && data.guestTotal <= 2500 &&
+             (!('lastScoredCategory' in data) || (data.lastScoredCategory is string && data.lastScoredCategory.size() <= 32)) &&
+             (!('lastScoredPoints' in data) || (data.lastScoredPoints is int && data.lastScoredPoints >= 0 && data.lastScoredPoints <= 200)) &&
+             (!('lastScoredByUid' in data) || (data.lastScoredByUid is string && data.lastScoredByUid.size() <= 128)) &&
+             (!('winnerId' in data) || (data.winnerId is string && data.winnerId.size() <= 128)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    // 1. User profiles: strictly private per owner
+    match /users/{userId} {
+      allow get, list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'gamesPlayed', 'wins', 'highScore', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'gamesPlayed', 'wins', 'highScore', 'createdAt', 'updatedAt']) &&
+                       isValidPlayerProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       isValidPlayerProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'gamesPlayed', 'wins', 'highScore', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // 2. Shared multiplayer match rooms
+    match /matches/{matchId} {
+      allow get: if isSignedIn() && isValidId(matchId) && (
+        request.auth.uid in existing().memberUids ||
+        (existing().status == 'waiting' && existing().openLobby == true)
+      );
+
+      allow list: if isSignedIn() && (
+        request.auth.uid in existing().memberUids ||
+        (existing().status == 'waiting' && existing().openLobby == true)
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidId(matchId) &&
+                       incoming().hostId == request.auth.uid &&
+                       incoming().memberUids.size() == 1 &&
+                       incoming().memberUids[0] == request.auth.uid &&
+                       incoming().status == 'waiting' &&
+                       incoming().currentTurnUid == request.auth.uid &&
+                       incoming().roundNumber == 1 &&
+                       incoming().rollsLeft == 3 &&
+                       incoming().rollNonce == 0 &&
+                       incoming().hostScores.size() == 0 &&
+                       incoming().guestScores.size() == 0 &&
+                       incoming().hostFiveBonus == 0 &&
+                       incoming().guestFiveBonus == 0 &&
+                       incoming().hostTotal == 0 &&
+                       incoming().guestTotal == 0 &&
+                       incoming().keys().hasAll([
+                         'hostId', 'hostName', 'memberUids', 'status', 'roomCode', 'openLobby',
+                         'currentTurnUid', 'roundNumber', 'rollsLeft', 'diceValues', 'heldMask',
+                         'rollNonce', 'hostScores', 'guestScores', 'hostFiveBonus', 'guestFiveBonus',
+                         'hostTotal', 'guestTotal', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'hostId', 'hostName', 'memberUids', 'status', 'roomCode', 'openLobby',
+                         'currentTurnUid', 'roundNumber', 'rollsLeft', 'diceValues', 'heldMask',
+                         'rollNonce', 'hostScores', 'guestScores', 'hostFiveBonus', 'guestFiveBonus',
+                         'hostTotal', 'guestTotal', 'lastScoredCategory', 'lastScoredPoints',
+                         'lastScoredByUid', 'winnerId', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidMatch(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(matchId) &&
+                       isValidMatch(incoming()) &&
+                       existing().status != 'finished' &&
+                       existing().status != 'abandoned' &&
+                       incoming().hostId == existing().hostId &&
+                       incoming().hostName == existing().hostName &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action 1: Join a waiting lobby
+                         (
+                           existing().status == 'waiting' &&
+                           !('guestId' in existing()) &&
+                           request.auth.uid != existing().hostId &&
+                           incoming().guestId == request.auth.uid &&
+                           incoming().status == 'active' &&
+                           incoming().memberUids.size() == 2 &&
+                           existing().hostId in incoming().memberUids &&
+                           request.auth.uid in incoming().memberUids &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['guestId', 'guestName', 'memberUids', 'status', 'updatedAt'])
+                         ) ||
+                         // Action 2: Roll or hold dice on own turn
+                         (
+                           existing().status == 'active' &&
+                           request.auth.uid in existing().memberUids &&
+                           existing().currentTurnUid == request.auth.uid &&
+                           incoming().rollNonce >= existing().rollNonce &&
+                           incoming().rollNonce <= existing().rollNonce + 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['diceValues', 'heldMask', 'rollsLeft', 'rollNonce', 'updatedAt'])
+                         ) ||
+                         // Action 3: Score a category and pass turn / finish game
+                         (
+                           existing().status == 'active' &&
+                           request.auth.uid in existing().memberUids &&
+                           existing().currentTurnUid == request.auth.uid &&
+                           incoming().status in ['active', 'finished'] &&
+                           incoming().roundNumber >= existing().roundNumber &&
+                           incoming().roundNumber <= existing().roundNumber + 1 &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'hostScores', 'guestScores', 'hostFiveBonus', 'guestFiveBonus',
+                             'hostTotal', 'guestTotal', 'currentTurnUid', 'roundNumber',
+                             'rollsLeft', 'diceValues', 'heldMask', 'lastScoredCategory',
+                             'lastScoredPoints', 'lastScoredByUid', 'status', 'winnerId', 'updatedAt'
+                           ])
+                         ) ||
+                         // Action 4: Leave / abandon match cleanly
+                         (
+                           request.auth.uid in existing().memberUids &&
+                           incoming().status == 'abandoned' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'winnerId', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidId(matchId) &&
+                       existing().hostId == request.auth.uid &&
+                       existing().status == 'waiting';
+    }
+  }
+}

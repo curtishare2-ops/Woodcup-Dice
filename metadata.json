@@ -1,0 +1,6 @@
+{
+  "name": "Woodcup Dice",
+  "description": "A handcrafted 3D wooden Yahtzee-style parlor dice game with tactile rolling physics, Web Audio dice rattles, offline bot play, and multiplayer lobbies.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

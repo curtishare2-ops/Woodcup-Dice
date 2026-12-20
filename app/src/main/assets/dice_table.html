@@ -1,0 +1,1495 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+<title>Woodcup Dice 3D Table</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; user-select: none; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #2A1A10;
+    touch-action: none;
+    font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  }
+  #scene-root {
+    position: relative;
+    width: 100vw;
+    height: 100vh;
+    overflow: hidden;
+    background: radial-gradient(circle at 50% 42%, #1E5A3E 0%, #143D2B 48%, #2A1A10 100%);
+  }
+  #scene-canvas, #fallback-canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    outline: none;
+  }
+  #fallback-canvas {
+    display: none;
+  }
+  #fallback-notice {
+    display: none;
+    position: absolute;
+    left: 12px;
+    right: 12px;
+    bottom: 10px;
+    padding: 6px 12px;
+    border-radius: 10px;
+    background: rgba(42, 26, 16, 0.88);
+    border: 1px solid rgba(212, 162, 76, 0.55);
+    color: #F4EAD5;
+    font-size: 11px;
+    text-align: center;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<div id="scene-root">
+  <canvas id="scene-canvas"></canvas>
+  <canvas id="fallback-canvas"></canvas>
+  <div id="fallback-notice"></div>
+</div>
+<script src="three.min.js"></script>
+<script>
+(function () {
+  "use strict";
+
+  // =========================================================================
+  // 1. NATIVE BRIDGE, ERROR REPORTING & HAPTICS
+  // =========================================================================
+  const bridge = window.TimberBridge || null;
+  function notify(method, ...args) {
+    try {
+      if (bridge && typeof bridge[method] === "function") {
+        bridge[method](...args);
+      }
+    } catch (_) {}
+  }
+
+  function showNotice(msg) {
+    const el = document.getElementById("fallback-notice");
+    if (el) {
+      el.textContent = msg;
+      el.style.display = "block";
+    }
+    notify("onError", String(msg));
+  }
+
+  function triggerHaptic(type) {
+    notify("onHaptic", type);
+    try {
+      if (navigator.vibrate) {
+        if (type === "shake") navigator.vibrate([12, 30, 10]);
+        else if (type === "land") navigator.vibrate(8);
+        else if (type === "celebrate") navigator.vibrate([30, 40, 30, 40, 60]);
+        else navigator.vibrate(14);
+      }
+    } catch (_) {}
+  }
+
+  // Universal rounded-rect helper (never depends on Chromium 99+ ctx.roundRect!)
+  function drawRoundedRect(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.lineTo(x + w - rad, y);
+    ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+    ctx.lineTo(x + w, y + h - rad);
+    ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+    ctx.lineTo(x + rad, y + h);
+    ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+    ctx.lineTo(x, y + rad);
+    ctx.quadraticCurveTo(x, y, x + rad, y);
+    ctx.closePath();
+  }
+
+  // =========================================================================
+  // 2. WEB AUDIO API PROCEDURAL SOUND SYNTHESIS (100% offline)
+  // =========================================================================
+  const SoundEngine = {
+    ctx: null,
+    muted: false,
+    noiseBuffer: null,
+
+    ensureContext() {
+      if (this.muted) return null;
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return null;
+        try {
+          this.ctx = new AudioCtx();
+        } catch (_) {
+          return null;
+        }
+      }
+      if (this.ctx.state === "suspended") {
+        this.ctx.resume().catch(() => {});
+      }
+      if (!this.noiseBuffer && this.ctx) {
+        const len = Math.floor(this.ctx.sampleRate * 0.25);
+        const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+        this.noiseBuffer = buf;
+      }
+      return this.ctx;
+    },
+
+    setMuted(m) { this.muted = !!m; },
+
+    playCupRattleBurst(intensity = 0.8) {
+      const ctx = this.ensureContext();
+      if (!ctx || !this.noiseBuffer) return;
+      const now = ctx.currentTime;
+      const count = 2 + Math.floor(Math.random() * 3);
+      for (let i = 0; i < count; i++) {
+        const t = now + i * (0.016 + Math.random() * 0.022);
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = "triangle";
+        const baseFreq = 520 + Math.random() * 480;
+        osc.frequency.setValueAtTime(baseFreq, t);
+        osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.42, t + 0.028);
+        const vol = (0.055 + Math.random() * 0.055) * intensity;
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(vol, t + 0.002);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.032);
+        osc.connect(g);
+        g.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.036);
+
+        const src = ctx.createBufferSource();
+        src.buffer = this.noiseBuffer;
+        const bp = ctx.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.setValueAtTime(1100 + Math.random() * 900, t);
+        bp.Q.setValueAtTime(4.2, t);
+        const ng = ctx.createGain();
+        ng.gain.setValueAtTime(0.0001, t);
+        ng.gain.linearRampToValueAtTime(vol * 1.1, t + 0.0015);
+        ng.gain.exponentialRampToValueAtTime(0.0001, t + 0.022);
+        src.connect(bp);
+        bp.connect(ng);
+        ng.connect(ctx.destination);
+        src.start(t);
+        src.stop(t + 0.028);
+      }
+    },
+
+    playDieBounce(speed = 1.0, onWood = false) {
+      const ctx = this.ensureContext();
+      if (!ctx || !this.noiseBuffer) return;
+      const now = ctx.currentTime;
+      const amp = Math.min(1, Math.max(0.12, speed));
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "sine";
+      const f = onWood ? (240 + Math.random() * 90) : (145 + Math.random() * 65);
+      osc.frequency.setValueAtTime(f, now);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.45, now + (onWood ? 0.045 : 0.055));
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.14 * amp, now + 0.002);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.06);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.065);
+
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = "bandpass";
+      bp.frequency.setValueAtTime(onWood ? 1600 : 950 + Math.random() * 450, now);
+      bp.Q.setValueAtTime(onWood ? 3.5 : 1.8, now);
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime((onWood ? 0.12 : 0.075) * amp, now + 0.002);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.038);
+      src.connect(bp);
+      bp.connect(ng);
+      ng.connect(ctx.destination);
+      src.start(now);
+      src.stop(now + 0.042);
+    },
+
+    playHoldTap(held) {
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+      const now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(held ? 430 : 290, now);
+      osc.frequency.exponentialRampToValueAtTime(held ? 620 : 195, now + 0.055);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.14, now + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.08);
+    },
+
+    playCelebrate() {
+      const ctx = this.ensureContext();
+      if (!ctx) return;
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      const now = ctx.currentTime;
+      notes.forEach((freq, i) => {
+        const t = now + i * 0.075;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(freq, t);
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.linearRampToValueAtTime(0.14, t + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.42);
+        osc.connect(g);
+        g.connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.45);
+      });
+    },
+  };
+
+  // =========================================================================
+  // 3. 2D CANVAS PARLOR FALLBACK (Guarantees zero black screen if WebGL fails)
+  // =========================================================================
+  function mount2DFallback(reason) {
+    console.warn("Woodcup Dice using 2D canvas fallback:", reason);
+    const glCanvas = document.getElementById("scene-canvas");
+    const c = document.getElementById("fallback-canvas");
+    if (glCanvas) glCanvas.style.display = "none";
+    c.style.display = "block";
+    showNotice("3D view switched to compatibility mode (" + reason + ")");
+
+    const ctx = c.getContext("2d");
+    let rafId = 0;
+    let isInteractive = true;
+    let values = [1, 2, 3, 4, 5];
+    let held = [false, false, false, false, false];
+    let animPhase = "idle";
+    let animT = 0;
+    let dieRects = [];
+
+    function resize() {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const w = Math.max(1, c.clientWidth || window.innerWidth);
+      const h = Math.max(1, c.clientHeight || window.innerHeight);
+      c.width = Math.floor(w * dpr);
+      c.height = Math.floor(h * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    resize();
+    window.addEventListener("resize", resize);
+
+    function drawPipDie(x, y, size, val, isHeld, wobble = 0) {
+      ctx.save();
+      ctx.translate(x + size / 2, y + size / 2);
+      ctx.rotate(wobble);
+      ctx.shadowColor = isHeld ? "rgba(243,206,124,0.8)" : "rgba(0,0,0,0.45)";
+      ctx.shadowBlur = isHeld ? 16 : 10;
+      ctx.shadowOffsetY = 4;
+      const g = ctx.createLinearGradient(-size / 2, -size / 2, size / 2, size / 2);
+      g.addColorStop(0, isHeld ? "#FFF5DC" : "#FAF1DD");
+      g.addColorStop(1, isHeld ? "#E8CCA0" : "#D6BF97");
+      drawRoundedRect(ctx, -size / 2, -size / 2, size, size, size * 0.2);
+      ctx.fillStyle = g;
+      ctx.fill();
+      ctx.lineWidth = isHeld ? 3 : 1.5;
+      ctx.strokeStyle = isHeld ? "#F3CE7C" : "#6B4326";
+      ctx.stroke();
+      ctx.shadowColor = "transparent";
+
+      const o = size * 0.25;
+      const r = val === 1 ? size * 0.11 : size * 0.088;
+      const map = {
+        1: [[0, 0]],
+        2: [[-o, -o], [o, o]],
+        3: [[-o, -o], [0, 0], [o, o]],
+        4: [[-o, -o], [o, -o], [-o, o], [o, o]],
+        5: [[-o, -o], [o, -o], [0, 0], [-o, o], [o, o]],
+        6: [[-o, -o], [o, -o], [-o, 0], [o, 0], [-o, o], [o, o]],
+      };
+      ctx.fillStyle = val === 1 ? "#8A241A" : "#22140C";
+      (map[val] || []).forEach(([px, py]) => {
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.restore();
+    }
+
+    function render(ts) {
+      rafId = requestAnimationFrame(render);
+      const w = c.clientWidth || window.innerWidth;
+      const h = c.clientHeight || window.innerHeight;
+      if (animPhase === "rolling") {
+        animT += 0.016;
+        if (animT >= 0.72) {
+          animPhase = "idle";
+          animT = 0;
+          notify("onRollAnimationComplete");
+        }
+      }
+
+      // Warm mahogany backdrop
+      const bg = ctx.createRadialGradient(w / 2, h * 0.45, 20, w / 2, h / 2, Math.max(w, h) * 0.75);
+      bg.addColorStop(0, "#4B2A18");
+      bg.addColorStop(1, "#21130C");
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, w, h);
+
+      // Felt rolling tray
+      const tw = Math.min(w - 32, 390);
+      const th = Math.min(h - 70, 320);
+      const tx = (w - tw) / 2;
+      const ty = (h - th) / 2;
+      drawRoundedRect(ctx, tx - 14, ty - 14, tw + 28, th + 28, 26);
+      ctx.fillStyle = "#5B321A";
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#D4A24C";
+      ctx.stroke();
+
+      drawRoundedRect(ctx, tx, ty, tw, th, 16);
+      const fg = ctx.createRadialGradient(w / 2, ty + th * 0.4, 20, w / 2, ty + th / 2, tw * 0.65);
+      fg.addColorStop(0, "#1F6544");
+      fg.addColorStop(1, "#0E3323");
+      ctx.fillStyle = fg;
+      ctx.fill();
+
+      // Dice layout (held in bottom row, active in center)
+      const dieSize = Math.min(62, tw / 6.2);
+      const gap = (tw - dieSize * 5) / 6;
+      dieRects = [];
+      for (let i = 0; i < 5; i++) {
+        const dx = tx + gap + i * (dieSize + gap);
+        const dy = held[i] ? ty + th - dieSize - 18 : ty + th * 0.36;
+        const wobble = animPhase === "rolling" && !held[i] ? Math.sin(ts * 0.03 + i) * 0.45 : 0;
+        const showVal = animPhase === "rolling" && !held[i] ? ((Math.floor(ts / 60) + i) % 6) + 1 : values[i];
+        drawPipDie(dx, dy, dieSize, showVal, held[i], wobble);
+        dieRects.push({ x: dx, y: dy, s: dieSize, idx: i });
+      }
+    }
+    render(0);
+
+    c.addEventListener("pointerup", (e) => {
+      if (!isInteractive || animPhase !== "idle") return;
+      const r = c.getBoundingClientRect();
+      const px = e.clientX - r.left;
+      const py = e.clientY - r.top;
+      for (const d of dieRects) {
+        if (px >= d.x && px <= d.x + d.s && py >= d.y && py <= d.y + d.s) {
+          SoundEngine.playHoldTap(!held[d.idx]);
+          triggerHaptic("tap");
+          notify("onDieTapped", d.idx);
+          return;
+        }
+      }
+    });
+
+    window.TimberScene = {
+      roll(v, h) {
+        if (Array.isArray(v) && v.length === 5) values = v.map(Number);
+        if (Array.isArray(h) && h.length === 5) held = h.map(Boolean);
+        animPhase = "rolling";
+        animT = 0;
+        SoundEngine.playCupRattleBurst(0.8);
+        triggerHaptic("shake");
+      },
+      syncDice(v, h) {
+        if (Array.isArray(v) && v.length === 5) values = v.map(Number);
+        if (Array.isArray(h) && h.length === 5) held = h.map(Boolean);
+      },
+      setMuted(m) { SoundEngine.setMuted(m); },
+      setInteractive(f) { isInteractive = !!f; },
+      setCupHighlight() {},
+      celebrate() { SoundEngine.playCelebrate(); triggerHaptic("celebrate"); },
+      resetTray() { values = [1, 2, 3, 4, 5]; held = [false, false, false, false, false]; animPhase = "idle"; },
+    };
+
+    window.addEventListener("pagehide", () => cancelAnimationFrame(rafId));
+    notify("onReady");
+  }
+
+  // =========================================================================
+  // 4. THREE.JS INITIALIZATION (Waits for non-zero container size!)
+  // =========================================================================
+  let activeCleanup = null;
+
+  function bootThreeWhenReady() {
+    if (typeof THREE === "undefined") {
+      mount2DFallback("Three.js missing");
+      return;
+    }
+
+    const root = document.getElementById("scene-root");
+    const canvas = document.getElementById("scene-canvas");
+    const w = root ? root.clientWidth : window.innerWidth;
+    const h = root ? root.clientHeight : window.innerHeight;
+    if (w < 8 || h < 8) {
+      requestAnimationFrame(bootThreeWhenReady);
+      return;
+    }
+
+    if (activeCleanup) {
+      activeCleanup();
+      activeCleanup = null;
+    }
+
+    try {
+      initThreeScene(root, canvas, w, h);
+    } catch (err) {
+      console.error("Three.js init error:", err);
+      mount2DFallback(err && err.message ? err.message : "WebGL unavailable");
+    }
+  }
+
+  function initThreeScene(root, canvas, initW, initH) {
+    const disposableTextures = [];
+    const disposableGeometries = [];
+    const disposableMaterials = [];
+    const trackTex = (t) => { disposableTextures.push(t); return t; };
+    const trackGeo = (g) => { disposableGeometries.push(g); return g; };
+    const trackMat = (m) => { disposableMaterials.push(m); return m; };
+
+    function setTexColorSpace(tex) {
+      if (THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+      return tex;
+    }
+
+    function seededRand(seed) {
+      let s = seed % 2147483647;
+      if (s <= 0) s += 2147483646;
+      return () => (s = (s * 16807) % 2147483647) / 2147483647;
+    }
+
+    function createWoodTexture(base, mid, dark, size = 512, seed = 42, horizontal = true) {
+      const c = document.createElement("canvas");
+      c.width = size; c.height = size;
+      const ctx = c.getContext("2d");
+      const rand = seededRand(seed);
+
+      ctx.fillStyle = base;
+      ctx.fillRect(0, 0, size, size);
+
+      const grad = horizontal
+        ? ctx.createLinearGradient(0, 0, 0, size)
+        : ctx.createLinearGradient(0, 0, size, 0);
+      grad.addColorStop(0, dark);
+      grad.addColorStop(0.28, base);
+      grad.addColorStop(0.6, mid);
+      grad.addColorStop(1, dark);
+      ctx.globalAlpha = 0.45;
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+
+      ctx.globalAlpha = 0.24;
+      for (let i = 0; i < 140; i++) {
+        ctx.beginPath();
+        const offset = (i / 140) * size;
+        const amp = 3 + rand() * 8;
+        const freq = 0.008 + rand() * 0.018;
+        const phase = rand() * Math.PI * 2;
+        ctx.strokeStyle = rand() > 0.42 ? dark : mid;
+        ctx.lineWidth = 0.8 + rand() * 2.4;
+        for (let p = 0; p <= size; p += 16) {
+          const wv = Math.sin(p * freq + phase) * amp + Math.sin(p * freq * 2.3 + phase * 1.4) * (amp * 0.35);
+          if (horizontal) {
+            if (p === 0) ctx.moveTo(p, offset + wv); else ctx.lineTo(p, offset + wv);
+          } else {
+            if (p === 0) ctx.moveTo(offset + wv, p); else ctx.lineTo(offset + wv, p);
+          }
+        }
+        ctx.stroke();
+      }
+
+      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = "#180d07";
+      for (let i = 0; i < 400; i++) {
+        ctx.fillRect(rand() * size, rand() * size, horizontal ? 6 + rand() * 18 : 1.2, horizontal ? 1.2 : 6 + rand() * 18);
+      }
+      ctx.globalAlpha = 1;
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      return trackTex(setTexColorSpace(tex));
+    }
+
+    function createFeltTexture() {
+      const size = 512;
+      const c = document.createElement("canvas");
+      c.width = size; c.height = size;
+      const ctx = c.getContext("2d");
+      const rand = seededRand(101);
+
+      ctx.fillStyle = "#17583C";
+      ctx.fillRect(0, 0, size, size);
+
+      const rg = ctx.createRadialGradient(size / 2, size / 2, size * 0.08, size / 2, size / 2, size * 0.68);
+      rg.addColorStop(0, "rgba(48, 148, 98, 0.38)");
+      rg.addColorStop(0.55, "rgba(20, 82, 56, 0.16)");
+      rg.addColorStop(1, "rgba(8, 30, 20, 0.70)");
+      ctx.fillStyle = rg;
+      ctx.fillRect(0, 0, size, size);
+
+      for (let i = 0; i < 12000; i++) {
+        ctx.fillStyle = rand() > 0.5 ? "rgba(84, 168, 120, 0.11)" : "rgba(6, 24, 15, 0.14)";
+        ctx.fillRect(rand() * size, rand() * size, 1 + rand() * 1.4, 1 + rand() * 1.4);
+      }
+
+      ctx.save();
+      ctx.translate(size / 2, size / 2);
+      ctx.strokeStyle = "rgba(226, 184, 102, 0.20)";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, size * 0.27, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([8, 10]);
+      ctx.beginPath();
+      ctx.arc(0, 0, size * 0.305, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+
+      return trackTex(setTexColorSpace(new THREE.CanvasTexture(c)));
+    }
+
+    function createLeatherTexture() {
+      const size = 512;
+      const c = document.createElement("canvas");
+      c.width = size; c.height = size;
+      const ctx = c.getContext("2d");
+      const rand = seededRand(303);
+
+      const grad = ctx.createLinearGradient(0, 0, 0, size);
+      grad.addColorStop(0, "#5B2D19");
+      grad.addColorStop(0.5, "#7B4124");
+      grad.addColorStop(1, "#442012");
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+
+      for (let i = 0; i < 5000; i++) {
+        ctx.fillStyle = rand() > 0.45 ? "rgba(148, 82, 46, 0.22)" : "rgba(24, 10, 4, 0.25)";
+        ctx.beginPath();
+        ctx.arc(rand() * size, rand() * size, 1.2 + rand() * 2.1, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      ctx.strokeStyle = "rgba(232, 192, 118, 0.78)";
+      ctx.lineWidth = 3;
+      ctx.setLineDash([12, 9]);
+      [size * 0.17, size * 0.83].forEach((y) => {
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.lineTo(size, y);
+        ctx.stroke();
+      });
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      return trackTex(setTexColorSpace(tex));
+    }
+
+    function createDieFaceTexture(value) {
+      const size = 256;
+      const c = document.createElement("canvas");
+      c.width = size; c.height = size;
+      const ctx = c.getContext("2d");
+      const rand = seededRand(value * 77 + 19);
+
+      const bg = ctx.createRadialGradient(size * 0.45, size * 0.42, size * 0.08, size / 2, size / 2, size * 0.72);
+      bg.addColorStop(0, "#FFF6E3");
+      bg.addColorStop(0.68, "#F2E3C6");
+      bg.addColorStop(1, "#D4BA8E");
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, size, size);
+
+      ctx.globalAlpha = 0.09;
+      for (let i = 0; i < 32; i++) {
+        ctx.strokeStyle = rand() > 0.5 ? "#9D7A4E" : "#FFFFFF";
+        ctx.lineWidth = 1 + rand() * 2;
+        const y = (i / 32) * size;
+        ctx.beginPath();
+        ctx.moveTo(0, y);
+        ctx.quadraticCurveTo(size * 0.5, y + (rand() - 0.5) * 14, size, y + (rand() - 0.5) * 8);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+
+      drawRoundedRect(ctx, 16, 16, size - 32, size - 32, 34);
+      ctx.strokeStyle = "rgba(255, 252, 240, 0.55)";
+      ctx.lineWidth = 6;
+      ctx.stroke();
+
+      drawRoundedRect(ctx, 6, 6, size - 12, size - 12, 40);
+      ctx.strokeStyle = "rgba(116, 82, 46, 0.28)";
+      ctx.lineWidth = 6;
+      ctx.stroke();
+
+      const a = size * 0.28;
+      const mid = size * 0.5;
+      const b = size * 0.72;
+      const pipMap = {
+        1: [[mid, mid]],
+        2: [[a, a], [b, b]],
+        3: [[a, a], [mid, mid], [b, b]],
+        4: [[a, a], [b, a], [a, b], [b, b]],
+        5: [[a, a], [b, a], [mid, mid], [a, b], [b, b]],
+        6: [[a, a], [b, a], [a, mid], [b, mid], [a, b], [b, b]],
+      };
+
+      const pipRadius = value === 1 ? 26 : 21;
+      (pipMap[value] || []).forEach(([px, py]) => {
+        ctx.beginPath();
+        ctx.arc(px + 2.5, py + 3.2, pipRadius + 2, 0, Math.PI * 2);
+        ctx.fillStyle = "rgba(255, 250, 236, 0.65)";
+        ctx.fill();
+
+        const pg = ctx.createRadialGradient(px + 4, py + 5, pipRadius * 0.15, px, py, pipRadius);
+        if (value === 1) {
+          pg.addColorStop(0, "#8B241B");
+          pg.addColorStop(0.75, "#55140E");
+          pg.addColorStop(1, "#2A0805");
+        } else {
+          pg.addColorStop(0, "#311E13");
+          pg.addColorStop(0.72, "#1A0F08");
+          pg.addColorStop(1, "#0B0603");
+        }
+        ctx.beginPath();
+        ctx.arc(px, py, pipRadius, 0, Math.PI * 2);
+        ctx.fillStyle = pg;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(px - 2, py - 2, pipRadius * 0.85, Math.PI * 0.9, Math.PI * 1.9);
+        ctx.strokeStyle = "rgba(0, 0, 0, 0.5)";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      });
+
+      const tex = new THREE.CanvasTexture(c);
+      tex.anisotropy = 4;
+      return trackTex(setTexColorSpace(tex));
+    }
+
+    function createContactShadowTexture() {
+      const size = 128;
+      const c = document.createElement("canvas");
+      c.width = size; c.height = size;
+      const ctx = c.getContext("2d");
+      const g = ctx.createRadialGradient(size / 2, size / 2, 8, size / 2, size / 2, size / 2);
+      g.addColorStop(0, "rgba(0, 0, 0, 0.52)");
+      g.addColorStop(0.55, "rgba(0, 0, 0, 0.22)");
+      g.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, size, size);
+      return trackTex(new THREE.CanvasTexture(c));
+    }
+
+    function createBeveledDieGeometry(size = 0.86, radius = 0.12, segs = 4) {
+      const geo = new THREE.BoxGeometry(size, size, size, segs, segs, segs);
+      const pos = geo.attributes.position;
+      const inner = size * 0.5 - radius;
+      const v = new THREE.Vector3();
+      const clamped = new THREE.Vector3();
+      const dir = new THREE.Vector3();
+
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i);
+        clamped.set(
+          Math.max(-inner, Math.min(inner, v.x)),
+          Math.max(-inner, Math.min(inner, v.y)),
+          Math.max(-inner, Math.min(inner, v.z))
+        );
+        dir.subVectors(v, clamped);
+        const len = dir.length();
+        if (len > 0.00001) {
+          dir.multiplyScalar(radius / len);
+          v.addVectors(clamped, dir);
+          pos.setXYZ(i, v.x, v.y, v.z);
+        }
+      }
+      geo.computeVertexNormals();
+      return trackGeo(geo);
+    }
+
+    // =========================================================================
+    // Renderer (warm walnut clear color — NEVER pure black #000000!)
+    // =========================================================================
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      alpha: false,
+      powerPreference: "default",
+      preserveDrawingBuffer: false,
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setClearColor("#2A1A10", 1.0);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.BasicShadowMap; // Rock-solid across hardware & SwiftShader emulators
+    if (THREE.ACESFilmicToneMapping) {
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.12;
+    }
+
+    const onContextLost = (e) => {
+      e.preventDefault();
+      console.warn("WebGL context lost");
+    };
+    const onContextRestored = () => {
+      console.log("WebGL context restored");
+      handleResize();
+    };
+    canvas.addEventListener("webglcontextlost", onContextLost, false);
+    canvas.addEventListener("webglcontextrestored", onContextRestored, false);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color("#2A1A10");
+
+    const camera = new THREE.PerspectiveCamera(40, initW / initH, 0.5, 60);
+    camera.position.set(0.0, 9.8, 7.6);
+    camera.lookAt(0, 0, 0);
+
+    // Rich warm parlor lighting so tray, cup & dice pop immediately
+    const ambientLight = new THREE.AmbientLight("#FFEED2", 0.72);
+    scene.add(ambientLight);
+
+    const hemiLight = new THREE.HemisphereLight("#FFF3D8", "#4B2B18", 0.85);
+    scene.add(hemiLight);
+
+    const keyLight = new THREE.DirectionalLight("#FFE7BC", 1.65);
+    keyLight.position.set(-3.8, 10.2, 4.8);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.width = 512;
+    keyLight.shadow.mapSize.height = 512;
+    keyLight.shadow.camera.near = 2;
+    keyLight.shadow.camera.far = 22;
+    const sc = 6.5;
+    keyLight.shadow.camera.left = -sc;
+    keyLight.shadow.camera.right = sc;
+    keyLight.shadow.camera.top = sc;
+    keyLight.shadow.camera.bottom = -sc;
+    keyLight.shadow.bias = -0.001;
+    scene.add(keyLight);
+
+    const rimLight = new THREE.DirectionalLight("#F5BF64", 0.55);
+    rimLight.position.set(5.5, 6.0, -4.0);
+    scene.add(rimLight);
+
+    // =========================================================================
+    // Tabletop, Mahogany Rolling Tray, Felt Bed & Carved Hold Rail
+    // =========================================================================
+    const walnutTex = createWoodTexture("#4E2D1A", "#6A3E24", "#2B170C", 512, 11, true);
+    walnutTex.repeat.set(2, 2);
+    const frameTex = createWoodTexture("#6A3B20", "#8C502C", "#3A1E0F", 512, 23, true);
+    const sideFrameTex = createWoodTexture("#6A3B20", "#8C502C", "#3A1E0F", 512, 37, false);
+    const railTex = createWoodTexture("#542F19", "#744225", "#2D180B", 512, 53, true);
+    const feltTex = createFeltTexture();
+    const leatherTex = createLeatherTexture();
+    const shadowDiscTex = createContactShadowTexture();
+
+    const brassMat = trackMat(new THREE.MeshStandardMaterial({ color: "#DFAF56", metalness: 0.68, roughness: 0.30 }));
+    const brassGlowMat = trackMat(new THREE.MeshStandardMaterial({
+      color: "#F7D37A", emissive: "#E2A33A", emissiveIntensity: 0.58, metalness: 0.65, roughness: 0.25,
+    }));
+
+    const tableMesh = new THREE.Mesh(
+      trackGeo(new THREE.PlaneGeometry(40, 40)),
+      trackMat(new THREE.MeshStandardMaterial({ map: walnutTex, roughness: 0.78, metalness: 0.05 }))
+    );
+    tableMesh.rotation.x = -Math.PI / 2;
+    tableMesh.position.y = -0.22;
+    tableMesh.receiveShadow = true;
+    scene.add(tableMesh);
+
+    const TRAY_W = 6.2;
+    const TRAY_D = 4.55;
+    const WALL_T = 0.46;
+    const WALL_H = 0.62;
+    const TRAY_Z = -0.55;
+
+    const frameMatH = trackMat(new THREE.MeshStandardMaterial({ map: frameTex, roughness: 0.48, metalness: 0.08 }));
+    const frameMatV = trackMat(new THREE.MeshStandardMaterial({ map: sideFrameTex, roughness: 0.48, metalness: 0.08 }));
+    const feltMat = trackMat(new THREE.MeshStandardMaterial({ map: feltTex, roughness: 0.94, metalness: 0.0 }));
+
+    const baseSlab = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(TRAY_W + WALL_T * 2 + 0.16, 0.28, TRAY_D + WALL_T * 2 + 1.55)),
+      frameMatH
+    );
+    baseSlab.position.set(0, -0.08, TRAY_Z + 0.68);
+    baseSlab.receiveShadow = true; baseSlab.castShadow = true;
+    scene.add(baseSlab);
+
+    const feltMesh = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(TRAY_W, TRAY_D)), feltMat);
+    feltMesh.rotation.x = -Math.PI / 2;
+    feltMesh.position.set(0, 0.065, TRAY_Z);
+    feltMesh.receiveShadow = true;
+    scene.add(feltMesh);
+
+    const backWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(TRAY_W + WALL_T * 2, WALL_H, WALL_T)), frameMatH);
+    backWall.position.set(0, WALL_H * 0.5, TRAY_Z - TRAY_D * 0.5 - WALL_T * 0.5);
+    backWall.castShadow = true; backWall.receiveShadow = true;
+    scene.add(backWall);
+
+    const midDivider = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(TRAY_W + WALL_T * 2, WALL_H * 0.78, WALL_T * 0.78)), frameMatH);
+    midDivider.position.set(0, WALL_H * 0.39, TRAY_Z + TRAY_D * 0.5 + WALL_T * 0.36);
+    midDivider.castShadow = true; midDivider.receiveShadow = true;
+    scene.add(midDivider);
+
+    const frontLip = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(TRAY_W + WALL_T * 2, WALL_H * 0.58, WALL_T * 0.72)), frameMatH);
+    frontLip.position.set(0, WALL_H * 0.29, TRAY_Z + TRAY_D * 0.5 + 1.52);
+    frontLip.castShadow = true; frontLip.receiveShadow = true;
+    scene.add(frontLip);
+
+    const fullSideLen = TRAY_D + WALL_T * 2 + 1.36;
+    const leftWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(WALL_T, WALL_H, fullSideLen)), frameMatV);
+    leftWall.position.set(-TRAY_W * 0.5 - WALL_T * 0.5, WALL_H * 0.5, TRAY_Z + 0.68);
+    leftWall.castShadow = true; leftWall.receiveShadow = true;
+    scene.add(leftWall);
+
+    const rightWall = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(WALL_T, WALL_H, fullSideLen)), frameMatV);
+    rightWall.position.set(TRAY_W * 0.5 + WALL_T * 0.5, WALL_H * 0.5, TRAY_Z + 0.68);
+    rightWall.castShadow = true; rightWall.receiveShadow = true;
+    scene.add(rightWall);
+
+    [
+      [-TRAY_W * 0.5 - WALL_T * 0.5, WALL_H + 0.015, TRAY_Z - TRAY_D * 0.5 - WALL_T * 0.5],
+      [ TRAY_W * 0.5 + WALL_T * 0.5, WALL_H + 0.015, TRAY_Z - TRAY_D * 0.5 - WALL_T * 0.5],
+      [-TRAY_W * 0.5 - WALL_T * 0.5, WALL_H + 0.015, TRAY_Z + TRAY_D * 0.5 + 1.46],
+      [ TRAY_W * 0.5 + WALL_T * 0.5, WALL_H + 0.015, TRAY_Z + TRAY_D * 0.5 + 1.46],
+    ].forEach(([x, y, z]) => {
+      const cap = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.11, 0.14, 0.05, 16)), brassMat);
+      cap.position.set(x, y, z);
+      scene.add(cap);
+    });
+
+    // Carved Hold Rail & 5 recessed slots
+    const RAIL_Z = TRAY_Z + TRAY_D * 0.5 + 0.94;
+    const railBed = new THREE.Mesh(
+      trackGeo(new THREE.BoxGeometry(TRAY_W + 0.06, 0.14, 1.08)),
+      trackMat(new THREE.MeshStandardMaterial({ map: railTex, roughness: 0.60, metalness: 0.05 }))
+    );
+    railBed.position.set(0, 0.07, RAIL_Z);
+    railBed.receiveShadow = true;
+    scene.add(railBed);
+
+    const railFelt = new THREE.Mesh(trackGeo(new THREE.PlaneGeometry(TRAY_W - 0.14, 0.88)), feltMat);
+    railFelt.rotation.x = -Math.PI / 2;
+    railFelt.position.set(0, 0.145, RAIL_Z);
+    railFelt.receiveShadow = true;
+    scene.add(railFelt);
+
+    const slotPositions = [];
+    const slotGlowRings = [];
+    const SLOT_SPACING = 1.16;
+    const rimTrimMat = trackMat(new THREE.MeshStandardMaterial({ color: "#201109", roughness: 0.7 }));
+    for (let i = 0; i < 5; i++) {
+      const sx = (i - 2) * SLOT_SPACING;
+      slotPositions.push(new THREE.Vector3(sx, 0.145, RAIL_Z));
+      const ring = new THREE.Mesh(
+        trackGeo(new THREE.RingGeometry(0.41, 0.49, 4)),
+        trackMat(new THREE.MeshStandardMaterial({ color: "#9C7A3D", emissive: "#E7A83B", emissiveIntensity: 0.0, metalness: 0.7, roughness: 0.35 }))
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.rotation.z = Math.PI / 4;
+      ring.position.set(sx, 0.152, RAIL_Z);
+      scene.add(ring);
+      slotGlowRings.push(ring);
+
+      if (i < 4) {
+        const peg = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.06, 0.14, 0.78)), rimTrimMat);
+        peg.position.set(sx + SLOT_SPACING * 0.5, 0.21, RAIL_Z);
+        scene.add(peg);
+      }
+    }
+
+    // =========================================================================
+    // 3D Leather-Wrapped Wooden Dice Cup
+    // =========================================================================
+    const cupGroup = new THREE.Group();
+    const cupProfile = [
+      new THREE.Vector2(0.0, 0.0),
+      new THREE.Vector2(0.56, 0.0),
+      new THREE.Vector2(0.60, 0.12),
+      new THREE.Vector2(0.76, 1.56),
+      new THREE.Vector2(0.80, 1.72),
+      new THREE.Vector2(0.67, 1.74),
+      new THREE.Vector2(0.63, 1.54),
+      new THREE.Vector2(0.48, 0.14),
+      new THREE.Vector2(0.0, 0.14),
+    ];
+    const cupBody = new THREE.Mesh(
+      trackGeo(new THREE.LatheGeometry(cupProfile, 28)),
+      trackMat(new THREE.MeshStandardMaterial({ map: leatherTex, roughness: 0.58, metalness: 0.08 }))
+    );
+    cupBody.castShadow = true; cupBody.receiveShadow = true;
+    cupGroup.add(cupBody);
+
+    const innerDisc = new THREE.Mesh(trackGeo(new THREE.CircleGeometry(0.48, 22)), feltMat);
+    innerDisc.rotation.x = -Math.PI / 2;
+    innerDisc.position.y = 0.15;
+    cupGroup.add(innerDisc);
+
+    const bandTop = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.76, 0.036, 10, 32)), brassMat);
+    bandTop.rotation.x = Math.PI / 2;
+    bandTop.position.y = 1.56;
+    cupGroup.add(bandTop);
+
+    const bandBot = new THREE.Mesh(trackGeo(new THREE.TorusGeometry(0.61, 0.032, 10, 32)), brassMat);
+    bandBot.rotation.x = Math.PI / 2;
+    bandBot.position.y = 0.24;
+    cupGroup.add(bandBot);
+
+    const cupRestPos = new THREE.Vector3(3.10, 0.58, TRAY_Z - 1.52);
+    const cupRestRot = new THREE.Euler(0.18, -0.35, 0.34);
+    cupGroup.position.copy(cupRestPos);
+    cupGroup.rotation.copy(cupRestRot);
+    scene.add(cupGroup);
+
+    let cupHighlight = false;
+
+    // =========================================================================
+    // Five Realistic Beveled 3D Ivory/Wood Dice
+    // =========================================================================
+    const DIE_SIZE = 0.86;
+    const DIE_HALF = DIE_SIZE * 0.5;
+    const dieGeo = createBeveledDieGeometry(DIE_SIZE, 0.12, 4);
+    const faceTextures = [1, 2, 3, 4, 5, 6].map((v) => createDieFaceTexture(v));
+    const faceOrder = [3, 4, 1, 6, 2, 5]; // +X, -X, +Y, -Y, +Z, -Z
+
+    function createDieMaterials() {
+      return faceOrder.map((val) => trackMat(new THREE.MeshStandardMaterial({
+        map: faceTextures[val - 1],
+        roughness: 0.36,
+        metalness: 0.04,
+        emissive: "#000000",
+        emissiveIntensity: 0.0,
+      })));
+    }
+
+    function targetQuatForValue(val, yaw = 0) {
+      const euler = new THREE.Euler();
+      switch (val) {
+        case 1: euler.set(0, 0, 0); break;
+        case 2: euler.set(-Math.PI / 2, 0, 0); break;
+        case 3: euler.set(0, 0, Math.PI / 2); break;
+        case 4: euler.set(0, 0, -Math.PI / 2); break;
+        case 5: euler.set(Math.PI / 2, 0, 0); break;
+        case 6: euler.set(Math.PI, 0, 0); break;
+        default: euler.set(0, 0, 0); break;
+      }
+      const qFace = new THREE.Quaternion().setFromEuler(euler);
+      const qYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw);
+      return qYaw.multiply(qFace);
+    }
+
+    const dice = [];
+    const FELT_Y = 0.065;
+    const REST_Y = FELT_Y + DIE_HALF;
+    const RAIL_REST_Y = 0.145 + DIE_HALF;
+
+    const initialFeltSpots = [
+      new THREE.Vector3(-1.75, REST_Y, TRAY_Z - 0.65),
+      new THREE.Vector3(-0.35, REST_Y, TRAY_Z - 0.90),
+      new THREE.Vector3( 1.25, REST_Y, TRAY_Z - 0.42),
+      new THREE.Vector3(-1.05, REST_Y, TRAY_Z + 0.72),
+      new THREE.Vector3( 0.75, REST_Y, TRAY_Z + 0.84),
+    ];
+
+    for (let i = 0; i < 5; i++) {
+      const mats = createDieMaterials();
+      const mesh = new THREE.Mesh(dieGeo, mats);
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      mesh.position.copy(initialFeltSpots[i]);
+      mesh.userData = { dieIndex: i };
+      const startVal = [1, 2, 3, 4, 5][i];
+      const startYaw = (i - 2) * 0.14;
+      mesh.quaternion.copy(targetQuatForValue(startVal, startYaw));
+      scene.add(mesh);
+
+      const shadowDisc = new THREE.Mesh(
+        trackGeo(new THREE.PlaneGeometry(1.36, 1.36)),
+        trackMat(new THREE.MeshBasicMaterial({ map: shadowDiscTex, transparent: true, depthWrite: false, opacity: 0.72 }))
+      );
+      shadowDisc.rotation.x = -Math.PI / 2;
+      shadowDisc.position.set(mesh.position.x, FELT_Y + 0.008, mesh.position.z);
+      scene.add(shadowDisc);
+
+      dice.push({
+        index: i, mesh, mats, shadowDisc,
+        value: startVal, held: false,
+        trayPos: initialFeltSpots[i].clone(), trayYaw: startYaw,
+        rolling: false, delay: 0,
+        vel: new THREE.Vector3(), angVel: new THREE.Vector3(),
+        bounceCount: 0, settleTimer: 0,
+        targetQuat: targetQuatForValue(startVal, startYaw),
+        sliding: false, slideProgress: 0,
+        slideStart: new THREE.Vector3(), slideEnd: new THREE.Vector3(),
+        slideStartQuat: new THREE.Quaternion(), slideEndQuat: new THREE.Quaternion(),
+      });
+    }
+
+    // Golden sparkle burst
+    const PARTICLE_COUNT = 64;
+    const pGeo = new THREE.BufferGeometry();
+    const pPos = new Float32Array(PARTICLE_COUNT * 3);
+    const pVel = [];
+    for (let i = 0; i < PARTICLE_COUNT; i++) {
+      pPos[i * 3] = 0; pPos[i * 3 + 1] = -20; pPos[i * 3 + 2] = 0;
+      pVel.push(new THREE.Vector3());
+    }
+    pGeo.setAttribute("position", new THREE.BufferAttribute(pPos, 3));
+    trackGeo(pGeo);
+    const pMat = trackMat(new THREE.PointsMaterial({
+      color: "#F8D26E", size: 0.22, transparent: true, opacity: 0.0,
+      blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    scene.add(new THREE.Points(pGeo, pMat));
+    let sparkleLife = 0;
+
+    function triggerSparkles() {
+      sparkleLife = 1.6;
+      pMat.opacity = 1.0;
+      for (let i = 0; i < PARTICLE_COUNT; i++) {
+        pPos[i * 3] = (Math.random() - 0.5) * 4.2;
+        pPos[i * 3 + 1] = FELT_Y + 0.35 + Math.random() * 0.4;
+        pPos[i * 3 + 2] = TRAY_Z + (Math.random() - 0.5) * 2.8;
+        pVel[i].set((Math.random() - 0.5) * 2.8, 2.8 + Math.random() * 3.8, (Math.random() - 0.5) * 2.8);
+      }
+      pGeo.attributes.position.needsUpdate = true;
+      SoundEngine.playCelebrate();
+      triggerHaptic("celebrate");
+    }
+
+    // =========================================================================
+    // Cup Shake, Pour, Tumble & Slide Physics
+    // =========================================================================
+    let isInteractive = true;
+    let rollPhase = "idle";
+    let phaseTimer = 0;
+    let shakeBurstCooldown = 0;
+    let pendingValues = [1, 2, 3, 4, 5];
+    let pendingHeld = [false, false, false, false, false];
+    let lastNotifiedComplete = false;
+    let currentRollIsOpponent = false;
+    const cupCenterPos = new THREE.Vector3(1.1, 2.35, TRAY_Z - 0.25);
+
+    function computeNonOverlappingTrayTargets() {
+      const minDist = 1.18;
+      const spots = [];
+      for (let i = 0; i < 5; i++) {
+        let placed = false;
+        for (let attempt = 0; attempt < 40; attempt++) {
+          const cx = (Math.random() - 0.5) * (TRAY_W - 1.55);
+          const cz = TRAY_Z + (Math.random() - 0.5) * (TRAY_D - 1.5);
+          if (spots.every((s) => Math.hypot(cx - s.x, cz - s.z) >= minDist)) {
+            spots.push(new THREE.Vector3(cx, REST_Y, cz));
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) spots.push(initialFeltSpots[i].clone());
+      }
+      return spots;
+    }
+
+    function startSlide(die, toHeld, instant = false) {
+      die.held = toHeld;
+      const endPos = toHeld
+        ? new THREE.Vector3(slotPositions[die.index].x, RAIL_REST_Y, slotPositions[die.index].z)
+        : die.trayPos.clone();
+      const endQuat = targetQuatForValue(die.value, toHeld ? 0 : die.trayYaw);
+
+      const ringMat = slotGlowRings[die.index].material;
+      ringMat.color.set(toHeld ? "#F3C969" : "#9C7A3D");
+      ringMat.emissiveIntensity = toHeld ? 0.65 : 0.0;
+      die.mats.forEach((m) => {
+        m.emissive.set(toHeld ? "#5E3F10" : "#000000");
+        m.emissiveIntensity = toHeld ? 0.16 : 0.0;
+      });
+
+      if (instant) {
+        die.sliding = false; die.rolling = false;
+        die.mesh.position.copy(endPos);
+        die.mesh.quaternion.copy(endQuat);
+        return;
+      }
+      die.sliding = true;
+      die.slideProgress = 0;
+      die.slideStart.copy(die.mesh.position);
+      die.slideEnd.copy(endPos);
+      die.slideStartQuat.copy(die.mesh.quaternion);
+      die.slideEndQuat.copy(endQuat);
+    }
+
+    function launchUnheldDice() {
+      const newSpots = computeNonOverlappingTrayTargets();
+      let launchIdx = 0;
+      dice.forEach((die, i) => {
+        die.value = pendingValues[i];
+        if (pendingHeld[i]) { startSlide(die, true, true); return; }
+        die.held = false; die.sliding = false; die.rolling = true;
+        die.bounceCount = 0; die.settleTimer = 0;
+        die.delay = launchIdx * 0.045; launchIdx++;
+        die.trayPos.copy(newSpots[i]);
+        die.trayYaw = (Math.random() - 0.5) * 0.52;
+        die.targetQuat = targetQuatForValue(die.value, die.trayYaw);
+
+        die.mesh.position.set(
+          cupCenterPos.x - 0.35 + (Math.random() - 0.5) * 0.45,
+          cupCenterPos.y - 0.35,
+          cupCenterPos.z + (Math.random() - 0.5) * 0.35
+        );
+        die.mesh.quaternion.setFromEuler(new THREE.Euler(Math.random() * 6, Math.random() * 6, Math.random() * 6));
+        const dx = die.trayPos.x - die.mesh.position.x;
+        const dz = die.trayPos.z - die.mesh.position.z;
+        const flightTime = 0.72 + Math.random() * 0.14;
+        die.vel.set((dx / flightTime) * 0.92, 1.8 + Math.random() * 1.4, (dz / flightTime) * 0.92);
+        die.angVel.set(
+          (Math.random() > 0.5 ? 1 : -1) * (10 + Math.random() * 9),
+          (Math.random() - 0.5) * 9,
+          (Math.random() > 0.5 ? 1 : -1) * (10 + Math.random() * 9)
+        );
+        const ringMat = slotGlowRings[i].material;
+        ringMat.color.set("#9C7A3D"); ringMat.emissiveIntensity = 0.0;
+        die.mats.forEach((m) => { m.emissive.set("#000000"); m.emissiveIntensity = 0.0; });
+      });
+    }
+
+    function resolveDieCollisions() {
+      const minSep = 1.02;
+      for (let i = 0; i < dice.length; i++) {
+        if (dice[i].held || !dice[i].rolling) continue;
+        for (let j = i + 1; j < dice.length; j++) {
+          if (dice[j].held || !dice[j].rolling) continue;
+          const a = dice[i].mesh.position;
+          const b = dice[j].mesh.position;
+          if (Math.abs(a.y - b.y) > 0.75) continue;
+          const dx = b.x - a.x; const dz = b.z - a.z;
+          const d = Math.hypot(dx, dz);
+          if (d > 0.001 && d < minSep) {
+            const push = (minSep - d) * 0.5;
+            const nx = dx / d; const nz = dz / d;
+            a.x -= nx * push; a.z -= nz * push;
+            b.x += nx * push; b.z += nz * push;
+            dice[i].vel.x -= nx * 0.9; dice[i].vel.z -= nz * 0.9;
+            dice[j].vel.x += nx * 0.9; dice[j].vel.z += nz * 0.9;
+          }
+        }
+      }
+    }
+
+    // Raycasting
+    const raycaster = new THREE.Raycaster();
+    const pointerNdc = new THREE.Vector2();
+    let pointerDownX = 0;
+    let pointerDownY = 0;
+
+    const onPointerDown = (e) => {
+      SoundEngine.ensureContext();
+      pointerDownX = e.clientX;
+      pointerDownY = e.clientY;
+    };
+    const onPointerUp = (e) => {
+      if (Math.hypot(e.clientX - pointerDownX, e.clientY - pointerDownY) > 18) return;
+      if (!isInteractive || rollPhase !== "idle") return;
+      const rect = canvas.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) return;
+      pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointerNdc, camera);
+      const hits = raycaster.intersectObjects(dice.map((d) => d.mesh), false);
+      if (hits.length > 0) {
+        const idx = hits[0].object.userData.dieIndex;
+        if (typeof idx === "number") {
+          SoundEngine.playHoldTap(!dice[idx].held);
+          triggerHaptic("tap");
+          notify("onDieTapped", idx);
+        }
+        return;
+      }
+      if (raycaster.intersectObject(cupBody, false).length > 0) {
+        triggerHaptic("tap");
+        notify("onCupTapped");
+      }
+    };
+    canvas.addEventListener("pointerdown", onPointerDown);
+    canvas.addEventListener("pointerup", onPointerUp);
+
+    // Public Bridge API
+    window.TimberScene = {
+      roll(values, held, isOpponent = false) {
+        SoundEngine.ensureContext();
+        pendingValues = Array.isArray(values) && values.length === 5 ? values.map(Number) : [1, 2, 3, 4, 5];
+        pendingHeld = Array.isArray(held) && held.length === 5 ? held.map(Boolean) : [false, false, false, false, false];
+        currentRollIsOpponent = !!isOpponent;
+        lastNotifiedComplete = false;
+        dice.forEach((d, i) => { if (pendingHeld[i]) startSlide(d, true, false); });
+        rollPhase = "toCenter"; phaseTimer = 0; shakeBurstCooldown = 0;
+        triggerHaptic("shake");
+      },
+      syncDice(values, held, instant = false) {
+        if (!Array.isArray(values) || values.length !== 5) return;
+        if (!Array.isArray(held) || held.length !== 5) return;
+        values.forEach((val, i) => {
+          const d = dice[i];
+          const prevHeld = d.held;
+          const nextHeld = !!held[i];
+          d.value = Number(val);
+          if (instant || d.held !== nextHeld) {
+            if (!instant && prevHeld !== nextHeld && rollPhase === "idle") SoundEngine.playHoldTap(nextHeld);
+            startSlide(d, nextHeld, instant);
+          } else if (rollPhase === "idle") {
+            d.targetQuat = targetQuatForValue(d.value, d.held ? 0 : d.trayYaw);
+            d.mesh.quaternion.copy(d.targetQuat);
+          }
+        });
+      },
+      setMuted(m) { SoundEngine.setMuted(m); },
+      setInteractive(f) { isInteractive = !!f; },
+      setCupHighlight(f) { cupHighlight = !!f; bandTop.material = cupHighlight ? brassGlowMat : brassMat; },
+      celebrate() { triggerSparkles(); },
+      resetTray() {
+        rollPhase = "idle"; phaseTimer = 0;
+        cupGroup.position.copy(cupRestPos);
+        cupGroup.rotation.copy(cupRestRot);
+        dice.forEach((d, i) => {
+          d.rolling = false; d.sliding = false; d.held = false;
+          d.value = [1, 2, 3, 4, 5][i];
+          d.trayPos.copy(initialFeltSpots[i]);
+          d.trayYaw = (i - 2) * 0.14;
+          d.mesh.position.copy(d.trayPos);
+          d.mesh.quaternion.copy(targetQuatForValue(d.value, d.trayYaw));
+          slotGlowRings[i].material.color.set("#9C7A3D");
+          slotGlowRings[i].material.emissiveIntensity = 0.0;
+          d.mats.forEach((m) => { m.emissive.set("#000000"); m.emissiveIntensity = 0.0; });
+        });
+      },
+    };
+
+    // Responsive ResizeObserver + safety size sync inside animation loop
+    let lastW = 0;
+    let lastH = 0;
+    function handleResize() {
+      const w = Math.max(1, root.clientWidth || window.innerWidth);
+      const h = Math.max(1, root.clientHeight || window.innerHeight);
+      if (w === lastW && h === lastH) return;
+      lastW = w; lastH = h;
+      camera.aspect = w / h;
+      const aspect = w / h;
+      if (aspect < 0.72) {
+        camera.fov = 44;
+        const dist = 12.6 + (0.72 - aspect) * 8.2;
+        camera.position.set(0.0, dist * 0.80, dist * 0.62);
+        camera.lookAt(0.0, 0.0, 0.25);
+      } else if (aspect < 1.1) {
+        camera.fov = 40;
+        camera.position.set(0.0, 9.8, 7.6);
+        camera.lookAt(0.0, 0.0, 0.15);
+      } else {
+        camera.fov = 38;
+        camera.position.set(0.0, 8.6, 6.6);
+        camera.lookAt(0.0, 0.0, 0.10);
+      }
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h, false);
+    }
+    handleResize();
+
+    let resizeObserver = null;
+    if (typeof ResizeObserver !== "undefined") {
+      resizeObserver = new ResizeObserver(handleResize);
+      resizeObserver.observe(root);
+    }
+    window.addEventListener("resize", handleResize);
+
+    // Main Render Loop
+    const clock = new THREE.Clock();
+    let animFrameId = 0;
+
+    function step(dt) {
+      const t = clock.getElapsedTime();
+      if (rollPhase === "idle") {
+        if (cupHighlight) {
+          cupGroup.position.y = cupRestPos.y + Math.sin(t * 3.4) * 0.06;
+          cupGroup.rotation.z = cupRestRot.z + Math.sin(t * 2.2) * 0.035;
+        } else {
+          cupGroup.position.lerp(cupRestPos, Math.min(1, dt * 6));
+          cupGroup.rotation.x += (cupRestRot.x - cupGroup.rotation.x) * Math.min(1, dt * 6);
+          cupGroup.rotation.y += (cupRestRot.y - cupGroup.rotation.y) * Math.min(1, dt * 6);
+          cupGroup.rotation.z += (cupRestRot.z - cupGroup.rotation.z) * Math.min(1, dt * 6);
+        }
+      }
+
+      if (rollPhase === "toCenter") {
+        phaseTimer += dt;
+        const p = Math.min(1, phaseTimer / 0.24);
+        const ease = 1 - Math.pow(1 - p, 3);
+        cupGroup.position.lerpVectors(cupRestPos, cupCenterPos, ease);
+        cupGroup.rotation.x = THREE.MathUtils.lerp(cupRestRot.x, 0.25, ease);
+        cupGroup.rotation.z = THREE.MathUtils.lerp(cupRestRot.z, 0.52, ease);
+        if (p >= 1) { rollPhase = "shaking"; phaseTimer = 0; }
+      } else if (rollPhase === "shaking") {
+        phaseTimer += dt;
+        shakeBurstCooldown -= dt;
+        const freq = 26;
+        const env = Math.sin(Math.min(1, phaseTimer / 0.56) * Math.PI);
+        cupGroup.position.x = cupCenterPos.x + Math.sin(phaseTimer * freq) * 0.42 * (0.4 + 0.6 * env);
+        cupGroup.position.y = cupCenterPos.y + Math.abs(Math.cos(phaseTimer * freq)) * 0.26;
+        cupGroup.position.z = cupCenterPos.z + Math.cos(phaseTimer * freq * 0.5) * 0.14;
+        cupGroup.rotation.z = 0.56 + Math.sin(phaseTimer * freq) * 0.34;
+        cupGroup.rotation.x = 0.28 + Math.cos(phaseTimer * freq) * 0.22;
+        if (shakeBurstCooldown <= 0) {
+          SoundEngine.playCupRattleBurst(currentRollIsOpponent ? 0.58 : 0.92);
+          shakeBurstCooldown = 0.105 + Math.random() * 0.04;
+        }
+        if (phaseTimer >= 0.56) { rollPhase = "pouring"; phaseTimer = 0; launchUnheldDice(); }
+      } else if (rollPhase === "pouring") {
+        phaseTimer += dt;
+        const p = Math.min(1, phaseTimer / 0.26);
+        const ease = 1 - Math.pow(1 - p, 2);
+        cupGroup.rotation.z = THREE.MathUtils.lerp(0.65, 1.98, ease);
+        cupGroup.rotation.x = THREE.MathUtils.lerp(0.3, 0.15, ease);
+        cupGroup.position.y = THREE.MathUtils.lerp(cupCenterPos.y, 1.92, ease);
+        cupGroup.position.x = THREE.MathUtils.lerp(cupCenterPos.x, 1.45, ease);
+        if (p >= 1) { rollPhase = "tumbling"; phaseTimer = 0; }
+      } else if (rollPhase === "tumbling") {
+        phaseTimer += dt;
+        cupGroup.position.lerp(cupRestPos, Math.min(1, dt * 4.5));
+        cupGroup.rotation.x += (cupRestRot.x - cupGroup.rotation.x) * Math.min(1, dt * 4.5);
+        cupGroup.rotation.y += (cupRestRot.y - cupGroup.rotation.y) * Math.min(1, dt * 4.5);
+        cupGroup.rotation.z += (cupRestRot.z - cupGroup.rotation.z) * Math.min(1, dt * 4.5);
+      }
+
+      const minX = -TRAY_W * 0.5 + 0.56;
+      const maxX = TRAY_W * 0.5 - 0.56;
+      const minZ = TRAY_Z - TRAY_D * 0.5 + 0.56;
+      const maxZ = TRAY_Z + TRAY_D * 0.5 - 0.56;
+      let anyRolling = false;
+
+      dice.forEach((die) => {
+        if (die.sliding) {
+          die.slideProgress = Math.min(1, die.slideProgress + dt * 4.8);
+          const s = 1 - Math.pow(1 - die.slideProgress, 3);
+          die.mesh.position.lerpVectors(die.slideStart, die.slideEnd, s);
+          die.mesh.position.y += Math.sin(die.slideProgress * Math.PI) * 1.15;
+          die.mesh.quaternion.slerpQuaternions(die.slideStartQuat, die.slideEndQuat, s);
+          if (die.slideProgress >= 1) {
+            die.sliding = false;
+            SoundEngine.playDieBounce(0.28, die.held);
+          }
+        }
+        if (die.rolling) {
+          anyRolling = true;
+          if (die.delay > 0) { die.delay -= dt; die.mesh.visible = false; return; }
+          die.mesh.visible = true;
+          die.vel.y -= 26.0 * dt;
+          die.mesh.position.addScaledVector(die.vel, dt);
+          const angSpeed = die.angVel.length();
+          if (angSpeed > 0.01) {
+            const dq = new THREE.Quaternion().setFromAxisAngle(die.angVel.clone().divideScalar(angSpeed), angSpeed * dt);
+            die.mesh.quaternion.premultiply(dq);
+          }
+          if (die.mesh.position.x < minX) { die.mesh.position.x = minX; die.vel.x = Math.abs(die.vel.x) * 0.58; SoundEngine.playDieBounce(Math.abs(die.vel.x) * 0.22, true); }
+          else if (die.mesh.position.x > maxX) { die.mesh.position.x = maxX; die.vel.x = -Math.abs(die.vel.x) * 0.58; SoundEngine.playDieBounce(Math.abs(die.vel.x) * 0.22, true); }
+          if (die.mesh.position.z < minZ) { die.mesh.position.z = minZ; die.vel.z = Math.abs(die.vel.z) * 0.58; SoundEngine.playDieBounce(Math.abs(die.vel.z) * 0.22, true); }
+          else if (die.mesh.position.z > maxZ) { die.mesh.position.z = maxZ; die.vel.z = -Math.abs(die.vel.z) * 0.58; SoundEngine.playDieBounce(Math.abs(die.vel.z) * 0.22, true); }
+
+          if (die.mesh.position.y <= REST_Y) {
+            die.mesh.position.y = REST_Y;
+            const impact = Math.abs(die.vel.y);
+            if (impact > 1.35 && die.bounceCount < 4) {
+              die.vel.y = impact * 0.44;
+              die.vel.x *= 0.72; die.vel.z *= 0.72;
+              die.angVel.multiplyScalar(0.62);
+              die.bounceCount++;
+              SoundEngine.playDieBounce(impact / 9.5, false);
+              if (die.bounceCount === 1) triggerHaptic("land");
+            } else {
+              die.vel.y = 0;
+              die.vel.x *= Math.pow(0.08, dt);
+              die.vel.z *= Math.pow(0.08, dt);
+              die.angVel.multiplyScalar(Math.pow(0.02, dt));
+              die.mesh.quaternion.slerp(die.targetQuat, Math.min(1, dt * 11));
+              die.settleTimer += dt;
+              if (die.settleTimer > 0.36 && die.vel.length() < 0.25) {
+                die.rolling = false;
+                die.mesh.quaternion.copy(die.targetQuat);
+                die.trayPos.copy(die.mesh.position);
+              }
+            }
+          }
+        }
+        die.shadowDisc.visible = die.mesh.visible;
+        const hAbove = Math.max(0, die.mesh.position.y - REST_Y);
+        const sScale = 1 + hAbove * 0.22;
+        die.shadowDisc.scale.set(sScale, sScale, 1);
+        die.shadowDisc.position.set(die.mesh.position.x + hAbove * 0.08, die.held ? 0.150 : FELT_Y + 0.008, die.mesh.position.z + hAbove * 0.06);
+        die.shadowDisc.material.opacity = Math.max(0.18, 0.72 - hAbove * 0.20);
+      });
+
+      resolveDieCollisions();
+
+      if (rollPhase === "tumbling" && (!anyRolling || phaseTimer > 2.2)) {
+        dice.forEach((d) => {
+          if (d.rolling) { d.rolling = false; d.mesh.visible = true; d.mesh.position.y = REST_Y; d.mesh.quaternion.copy(d.targetQuat); d.trayPos.copy(d.mesh.position); }
+        });
+        rollPhase = "idle";
+        if (!lastNotifiedComplete) { lastNotifiedComplete = true; notify("onRollAnimationComplete"); }
+      }
+
+      if (sparkleLife > 0) {
+        sparkleLife = Math.max(0, sparkleLife - dt);
+        const posAttr = pGeo.attributes.position;
+        for (let i = 0; i < PARTICLE_COUNT; i++) {
+          pVel[i].y -= 6.5 * dt;
+          posAttr.array[i * 3] += pVel[i].x * dt;
+          posAttr.array[i * 3 + 1] += pVel[i].y * dt;
+          posAttr.array[i * 3 + 2] += pVel[i].z * dt;
+        }
+        posAttr.needsUpdate = true;
+        pMat.opacity = Math.min(1, sparkleLife / 0.65);
+        if (sparkleLife === 0) pMat.opacity = 0;
+      }
+    }
+
+    function animate() {
+      animFrameId = requestAnimationFrame(animate);
+      handleResize();
+      const dt = Math.min(0.05, clock.getDelta());
+      step(dt);
+      renderer.render(scene, camera);
+    }
+    renderer.render(scene, camera);
+    animate();
+
+    activeCleanup = () => {
+      cancelAnimationFrame(animFrameId);
+      if (resizeObserver) resizeObserver.disconnect();
+      window.removeEventListener("resize", handleResize);
+      canvas.removeEventListener("pointerdown", onPointerDown);
+      canvas.removeEventListener("pointerup", onPointerUp);
+      canvas.removeEventListener("webglcontextlost", onContextLost);
+      canvas.removeEventListener("webglcontextrestored", onContextRestored);
+      disposableGeometries.forEach((g) => g.dispose());
+      disposableMaterials.forEach((m) => m.dispose());
+      disposableTextures.forEach((t) => t.dispose());
+      renderer.dispose();
+    };
+    window.addEventListener("pagehide", () => { if (activeCleanup) activeCleanup(); });
+    window.addEventListener("beforeunload", () => { if (activeCleanup) activeCleanup(); });
+
+    notify("onReady");
+  }
+
+  bootThreeWhenReady();
+})();
+</script>
+</body>
+</html>

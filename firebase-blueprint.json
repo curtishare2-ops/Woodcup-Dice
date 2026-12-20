@@ -1,0 +1,102 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Authenticated player lifetime statistics and display name, strictly isolated to owner.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the player."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Player display name shown in multiplayer matches."
+        },
+        "gamesPlayed": {
+          "type": "integer",
+          "description": "Total completed matches."
+        },
+        "wins": {
+          "type": "integer",
+          "description": "Total wins."
+        },
+        "highScore": {
+          "type": "integer",
+          "description": "Best single-match score."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": ["userId", "displayName", "gamesPlayed", "wins", "highScore", "createdAt", "updatedAt"]
+    },
+    "Match": {
+      "title": "Match",
+      "description": "Real-time two-player Timber Five match room and turn state.",
+      "type": "object",
+      "properties": {
+        "hostId": { "type": "string" },
+        "hostName": { "type": "string" },
+        "guestId": { "type": "string" },
+        "guestName": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "active", "finished", "abandoned"]
+        },
+        "roomCode": { "type": "string" },
+        "openLobby": { "type": "boolean" },
+        "currentTurnUid": { "type": "string" },
+        "roundNumber": { "type": "integer" },
+        "rollsLeft": { "type": "integer" },
+        "diceValues": { "type": "array" },
+        "heldMask": { "type": "array" },
+        "rollNonce": { "type": "integer" },
+        "hostScores": { "type": "object" },
+        "guestScores": { "type": "object" },
+        "hostFiveBonus": { "type": "integer" },
+        "guestFiveBonus": { "type": "integer" },
+        "hostTotal": { "type": "integer" },
+        "guestTotal": { "type": "integer" },
+        "lastScoredCategory": { "type": "string" },
+        "lastScoredPoints": { "type": "integer" },
+        "lastScoredByUid": { "type": "string" },
+        "winnerId": { "type": "string" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "hostId", "hostName", "memberUids", "status", "roomCode", "openLobby",
+        "currentTurnUid", "roundNumber", "rollsLeft", "diceValues", "heldMask",
+        "rollNonce", "hostScores", "guestScores", "hostFiveBonus", "guestFiveBonus",
+        "hostTotal", "guestTotal", "createdAt", "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/PlayerProfile" },
+      "description": "Private player profile and stats document scoped strictly to owner."
+    },
+    "/matches/{matchId}": {
+      "schema": { "$ref": "#/entities/Match" },
+      "description": "Multiplayer 2-player Timber Five lobby and live match state."
+    }
+  }
+}

@@ -285,14 +285,14 @@ class GameViewModel(
         val deferred = CompletableDeferred<Unit>()
         rollAnimDeferred = deferred
         viewModelScope.launch {
-            withTimeoutOrNull(2800L) { deferred.await() }
+            withTimeoutOrNull(4200L) { deferred.await() }
             if (_uiState.value.isRollingAnimation && _uiState.value.isMyTurn) {
                 onRollAnimationComplete()
             }
         }
         if (isFive) {
             viewModelScope.launch {
-                delay(1150L)
+                delay(2200L)
                 _uiState.update { it.copy(celebrateCommandId = it.celebrateCommandId + 1L) }
             }
         }
@@ -484,8 +484,8 @@ class GameViewModel(
                     )
                 }
 
-                // Wait for the 3D cup & tumble animation to settle
-                withTimeoutOrNull(2700L) { animDone.await() }
+                // Wait for the 6-phase 3D cup scoop, shake, dump & tumble animation to settle
+                withTimeoutOrNull(4200L) { animDone.await() }
                 if (_uiState.value.isRollingAnimation) {
                     _uiState.update { it.copy(isRollingAnimation = false) }
                 }

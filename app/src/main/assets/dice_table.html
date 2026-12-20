@@ -1068,39 +1068,100 @@
     }
 
     // =========================================================================
-    // Cup Shake, Pour, Tumble & Slide Physics
+    // 6-Phase Cup & Dice Animation State Machine
+    //   1. scoop      (~0.26s) Unheld dice lift & arc into the cup mouth, scaling down inside
+    //   2. shake      (~0.75s) Cup rattles at center-side synced to Web Audio rattle bursts
+    //   3. dump       (~0.60s) Cup tips over the tray; unheld dice spawn out of the mouth at peak tilt
+    //   4. tumble     (parabolic arc + 2 damped bounces + settle per die, exact face alignment)
+    //   5. returnCup  (~0.32s) Cup lifts upright & glides back to rest; re-enables interaction
     // =========================================================================
     let isInteractive = true;
-    let rollPhase = "idle";
+    let rollPhase = "idle"; // "idle" | "scoop" | "shake" | "dump" | "returnCup"
     let phaseTimer = 0;
-    let shakeBurstCooldown = 0;
+    let lastRattlePeak = -1;
+    let dumpReleased = false;
     let pendingValues = [1, 2, 3, 4, 5];
     let pendingHeld = [false, false, false, false, false];
     let lastNotifiedComplete = false;
     let currentRollIsOpponent = false;
-    const cupCenterPos = new THREE.Vector3(1.1, 2.35, TRAY_Z - 0.25);
+    let activeUnheldIndices = [];
+
+    const cupScoopPos = new THREE.Vector3(1.52, 1.88, TRAY_Z - 0.14);
+    const cupScoopRot = new THREE.Euler(0.18, -0.14, 0.44);
+    const cupShakePos = new THREE.Vector3(1.28, 2.38, TRAY_Z - 0.18);
+    const cupPourPos = new THREE.Vector3(1.42, 2.24, TRAY_Z - 0.12);
+    const cupPourRot = new THREE.Euler(0.12, -0.04, 2.12);
+
+    const SCOOP_DURATION = 0.26;
+    const SHAKE_DURATION = 0.75;
+    const DUMP_DURATION = 0.60;
+    const DUMP_RELEASE_PROGRESS = 0.46; // Peak downward tilt right when dice pour out
+    const RETURN_DURATION = 0.34;
+
+    const mouthLocal = new THREE.Vector3(0, 1.62, 0);
+    const innerCupLocal = new THREE.Vector3(0, 1.02, 0);
+    const tmpMouthWorld = new THREE.Vector3();
+    const tmpInnerWorld = new THREE.Vector3();
+    const tmpPourDir = new THREE.Vector3();
+
+    function getCupMouthWorld(targetVec, depthVec) {
+      cupGroup.updateMatrixWorld(true);
+      targetVec.copy(mouthLocal).applyMatrix4(cupGroup.matrixWorld);
+      if (depthVec) {
+        depthVec.copy(innerCupLocal).applyMatrix4(cupGroup.matrixWorld);
+      }
+      return targetVec;
+    }
 
     function computeNonOverlappingTrayTargets() {
-      const minDist = 1.18;
+      const minDist = 1.28; // > die diagonal (0.86 * sqrt(2) ≈ 1.216) for zero overlap
+      const halfBoundX = TRAY_W * 0.5 - 0.80; // Keeps dice strictly inside mahogany walls
+      const halfBoundZ = TRAY_D * 0.5 - 0.78;
       const spots = [];
+      const fallbackAnchors = [
+        [-1.65, -0.78],
+        [ 0.00, -1.02],
+        [ 1.58, -0.58],
+        [-1.08,  0.72],
+        [ 0.85,  0.80],
+      ];
+      // Shuffle fallback order so rolls feel fresh even on tight layouts
+      for (let i = fallbackAnchors.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        const tmp = fallbackAnchors[i];
+        fallbackAnchors[i] = fallbackAnchors[j];
+        fallbackAnchors[j] = tmp;
+      }
+
       for (let i = 0; i < 5; i++) {
         let placed = false;
-        for (let attempt = 0; attempt < 40; attempt++) {
-          const cx = (Math.random() - 0.5) * (TRAY_W - 1.55);
-          const cz = TRAY_Z + (Math.random() - 0.5) * (TRAY_D - 1.5);
+        for (let attempt = 0; attempt < 60; attempt++) {
+          const cx = (Math.random() - 0.5) * 2 * halfBoundX;
+          const cz = TRAY_Z + (Math.random() - 0.5) * 2 * halfBoundZ;
           if (spots.every((s) => Math.hypot(cx - s.x, cz - s.z) >= minDist)) {
             spots.push(new THREE.Vector3(cx, REST_Y, cz));
             placed = true;
             break;
           }
         }
-        if (!placed) spots.push(initialFeltSpots[i].clone());
+        if (!placed) {
+          const [ax, az] = fallbackAnchors[i];
+          const jx = (Math.random() - 0.5) * 0.14;
+          const jz = (Math.random() - 0.5) * 0.14;
+          spots.push(new THREE.Vector3(
+            THREE.MathUtils.clamp(ax + jx, -halfBoundX, halfBoundX),
+            REST_Y,
+            THREE.MathUtils.clamp(TRAY_Z + az + jz, TRAY_Z - halfBoundZ, TRAY_Z + halfBoundZ)
+          ));
+        }
       }
       return spots;
     }
 
     function startSlide(die, toHeld, instant = false) {
       die.held = toHeld;
+      die.mesh.visible = true;
+      die.mesh.scale.set(1, 1, 1);
       const endPos = toHeld
         ? new THREE.Vector3(slotPositions[die.index].x, RAIL_REST_Y, slotPositions[die.index].z)
         : die.trayPos.clone();
@@ -1115,7 +1176,10 @@
       });
 
       if (instant) {
-        die.sliding = false; die.rolling = false;
+        die.sliding = false;
+        die.rolling = false;
+        die.scooping = false;
+        die.inCup = false;
         die.mesh.position.copy(endPos);
         die.mesh.quaternion.copy(endQuat);
         return;
@@ -1128,64 +1192,131 @@
       die.slideEndQuat.copy(endQuat);
     }
 
-    function launchUnheldDice() {
-      const newSpots = computeNonOverlappingTrayTargets();
-      let launchIdx = 0;
+    function beginScoopUnheldDice() {
+      activeUnheldIndices = [];
       dice.forEach((die, i) => {
         die.value = pendingValues[i];
-        if (pendingHeld[i]) { startSlide(die, true, true); return; }
-        die.held = false; die.sliding = false; die.rolling = true;
-        die.bounceCount = 0; die.settleTimer = 0;
-        die.delay = launchIdx * 0.045; launchIdx++;
-        die.trayPos.copy(newSpots[i]);
-        die.trayYaw = (Math.random() - 0.5) * 0.52;
-        die.targetQuat = targetQuatForValue(die.value, die.trayYaw);
+        if (pendingHeld[i]) {
+          // Held dice remain locked and untouched on the carved front wooden rail
+          if (!die.held || die.mesh.position.distanceTo(slotPositions[i]) > 0.25) {
+            startSlide(die, true, true);
+          } else {
+            die.held = true;
+            die.rolling = false;
+            die.scooping = false;
+            die.inCup = false;
+            die.mesh.visible = true;
+            die.mesh.scale.set(1, 1, 1);
+            die.mesh.position.set(slotPositions[i].x, RAIL_REST_Y, slotPositions[i].z);
+            die.mesh.quaternion.copy(targetQuatForValue(die.value, 0));
+          }
+          return;
+        }
+        activeUnheldIndices.push(i);
+        die.held = false;
+        die.sliding = false;
+        die.rolling = false;
+        die.inCup = false;
+        die.scooping = true;
+        die.scoopProgress = 0;
+        die.scoopDelay = (activeUnheldIndices.length - 1) * 0.018;
+        die.scoopStart = die.scoopStart || new THREE.Vector3();
+        die.scoopStart.copy(die.mesh.position);
+        die.scoopStartQuat = die.scoopStartQuat || new THREE.Quaternion();
+        die.scoopStartQuat.copy(die.mesh.quaternion);
+        die.scoopSpinAxis = new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
 
-        die.mesh.position.set(
-          cupCenterPos.x - 0.35 + (Math.random() - 0.5) * 0.45,
-          cupCenterPos.y - 0.35,
-          cupCenterPos.z + (Math.random() - 0.5) * 0.35
-        );
-        die.mesh.quaternion.setFromEuler(new THREE.Euler(Math.random() * 6, Math.random() * 6, Math.random() * 6));
-        const dx = die.trayPos.x - die.mesh.position.x;
-        const dz = die.trayPos.z - die.mesh.position.z;
-        const flightTime = 0.72 + Math.random() * 0.14;
-        die.vel.set((dx / flightTime) * 0.92, 1.8 + Math.random() * 1.4, (dz / flightTime) * 0.92);
-        die.angVel.set(
-          (Math.random() > 0.5 ? 1 : -1) * (10 + Math.random() * 9),
-          (Math.random() - 0.5) * 9,
-          (Math.random() > 0.5 ? 1 : -1) * (10 + Math.random() * 9)
-        );
         const ringMat = slotGlowRings[i].material;
-        ringMat.color.set("#9C7A3D"); ringMat.emissiveIntensity = 0.0;
-        die.mats.forEach((m) => { m.emissive.set("#000000"); m.emissiveIntensity = 0.0; });
+        ringMat.color.set("#9C7A3D");
+        ringMat.emissiveIntensity = 0.0;
+        die.mats.forEach((m) => {
+          m.emissive.set("#000000");
+          m.emissiveIntensity = 0.0;
+        });
       });
     }
 
-    function resolveDieCollisions() {
-      const minSep = 1.02;
-      for (let i = 0; i < dice.length; i++) {
-        if (dice[i].held || !dice[i].rolling) continue;
-        for (let j = i + 1; j < dice.length; j++) {
-          if (dice[j].held || !dice[j].rolling) continue;
-          const a = dice[i].mesh.position;
-          const b = dice[j].mesh.position;
-          if (Math.abs(a.y - b.y) > 0.75) continue;
-          const dx = b.x - a.x; const dz = b.z - a.z;
-          const d = Math.hypot(dx, dz);
-          if (d > 0.001 && d < minSep) {
-            const push = (minSep - d) * 0.5;
-            const nx = dx / d; const nz = dz / d;
-            a.x -= nx * push; a.z -= nz * push;
-            b.x += nx * push; b.z += nz * push;
-            dice[i].vel.x -= nx * 0.9; dice[i].vel.z -= nz * 0.9;
-            dice[j].vel.x += nx * 0.9; dice[j].vel.z += nz * 0.9;
-          }
-        }
-      }
+    function releaseDiceFromCupMouth() {
+      const newSpots = computeNonOverlappingTrayTargets();
+      getCupMouthWorld(tmpMouthWorld);
+      tmpPourDir.set(0, 1, 0).transformDirection(cupGroup.matrixWorld).normalize();
+
+      // Guarantee unheld dice emerge distinctly from the tilted cup mouth
+      let launchIdx = 0;
+      const halfBoundX = TRAY_W * 0.5 - 0.65;
+      const halfBoundZ = TRAY_D * 0.5 - 0.65;
+      activeUnheldIndices.forEach((dieIdx) => {
+        const die = dice[dieIdx];
+        die.value = pendingValues[dieIdx];
+        die.held = false;
+        die.sliding = false;
+        die.scooping = false;
+        die.inCup = false;
+        die.rolling = true;
+        die.tumblePhase = "delay";
+        die.delay = launchIdx * 0.036;
+        die.tumbleT = 0;
+        die.arcDur = 0.28 + Math.random() * 0.05;
+        die.b1Dur = 0.15 + Math.random() * 0.03;
+        die.b2Dur = 0.11 + Math.random() * 0.02;
+        die.settleDur = 0.10;
+        die.playedLandSound = false;
+        die.bounceCount = 0;
+
+        die.trayPos.copy(newSpots[dieIdx]);
+        die.trayYaw = (Math.random() - 0.5) * 0.44;
+        die.targetQuat = targetQuatForValue(die.value, die.trayYaw);
+
+        // Start cleanly at the open mouth of the tilted cup with slight fan spread
+        const spreadAngle = (launchIdx - (activeUnheldIndices.length - 1) * 0.5) * 0.24;
+        die.spawnPos = die.spawnPos || new THREE.Vector3();
+        die.spawnPos.set(
+          tmpMouthWorld.x + tmpPourDir.x * 0.10 + (Math.random() - 0.5) * 0.16,
+          Math.max(REST_Y + 0.55, tmpMouthWorld.y + tmpPourDir.y * 0.06),
+          tmpMouthWorld.z + Math.sin(spreadAngle) * 0.24
+        );
+
+        // First impact point sits ~72% of the way from mouth to final slot so bounces carry forward naturally
+        die.bounce1Pos = die.bounce1Pos || new THREE.Vector3();
+        die.bounce1Pos.set(
+          THREE.MathUtils.clamp(THREE.MathUtils.lerp(die.spawnPos.x, die.trayPos.x, 0.72), -halfBoundX, halfBoundX),
+          REST_Y,
+          THREE.MathUtils.clamp(THREE.MathUtils.lerp(die.spawnPos.z, die.trayPos.z, 0.72), TRAY_Z - halfBoundZ, TRAY_Z + halfBoundZ)
+        );
+        // Second impact point sits ~94% of the way, settling right into the spaced slot
+        die.bounce2Pos = die.bounce2Pos || new THREE.Vector3();
+        die.bounce2Pos.set(
+          THREE.MathUtils.clamp(THREE.MathUtils.lerp(die.spawnPos.x, die.trayPos.x, 0.94), -halfBoundX, halfBoundX),
+          REST_Y,
+          THREE.MathUtils.clamp(THREE.MathUtils.lerp(die.spawnPos.z, die.trayPos.z, 0.94), TRAY_Z - halfBoundZ, TRAY_Z + halfBoundZ)
+        );
+
+        die.bounce1Height = 0.34 + Math.random() * 0.12;
+        die.bounce2Height = 0.12 + Math.random() * 0.05;
+        die.arcApex = Math.max(die.spawnPos.y, REST_Y + 1.05) + 0.18 + Math.random() * 0.14;
+        die.bounceStartQuat = die.bounceStartQuat || new THREE.Quaternion();
+
+        die.mesh.position.copy(die.spawnPos);
+        die.mesh.scale.set(0.58, 0.58, 0.58);
+        die.mesh.visible = false;
+        die.mesh.quaternion.setFromEuler(new THREE.Euler(
+          Math.random() * Math.PI * 2,
+          Math.random() * Math.PI * 2,
+          Math.random() * Math.PI * 2
+        ));
+        die.angVel.set(
+          (Math.random() > 0.5 ? 1 : -1) * (12 + Math.random() * 8),
+          (Math.random() - 0.5) * 10,
+          (Math.random() > 0.5 ? 1 : -1) * (12 + Math.random() * 8)
+        );
+        launchIdx++;
+      });
+
+      // Soft wooden spill click right as dice pour past the brass rim
+      SoundEngine.playCupRattleBurst(currentRollIsOpponent ? 0.45 : 0.72);
     }
 
-    // Raycasting
+    // Raycasting (blocked whenever rollPhase !== "idle" or !isInteractive)
     const raycaster = new THREE.Raycaster();
     const pointerNdc = new THREE.Vector2();
     let pointerDownX = 0;
@@ -1204,7 +1335,7 @@
       pointerNdc.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
       pointerNdc.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(pointerNdc, camera);
-      const hits = raycaster.intersectObjects(dice.map((d) => d.mesh), false);
+      const hits = raycaster.intersectObjects(dice.filter((d) => d.mesh.visible).map((d) => d.mesh), false);
       if (hits.length > 0) {
         const idx = hits[0].object.userData.dieIndex;
         if (typeof idx === "number") {
@@ -1225,18 +1356,30 @@
     // Public Bridge API
     window.TimberScene = {
       roll(values, held, isOpponent = false) {
+        // Ignore rapid taps if a roll sequence is already running
+        if (rollPhase !== "idle") return;
         SoundEngine.ensureContext();
         pendingValues = Array.isArray(values) && values.length === 5 ? values.map(Number) : [1, 2, 3, 4, 5];
         pendingHeld = Array.isArray(held) && held.length === 5 ? held.map(Boolean) : [false, false, false, false, false];
         currentRollIsOpponent = !!isOpponent;
         lastNotifiedComplete = false;
-        dice.forEach((d, i) => { if (pendingHeld[i]) startSlide(d, true, false); });
-        rollPhase = "toCenter"; phaseTimer = 0; shakeBurstCooldown = 0;
+        dumpReleased = false;
+        lastRattlePeak = -1;
+        phaseTimer = 0;
+        beginScoopUnheldDice();
+        if (activeUnheldIndices.length === 0) {
+          // Edge case: all 5 dice held — perform a quick shake acknowledgement without losing rail positions
+          rollPhase = "shake";
+          dumpReleased = true;
+        } else {
+          rollPhase = "scoop";
+        }
         triggerHaptic("shake");
       },
       syncDice(values, held, instant = false) {
         if (!Array.isArray(values) || values.length !== 5) return;
         if (!Array.isArray(held) || held.length !== 5) return;
+        if (rollPhase !== "idle" && !instant) return;
         values.forEach((val, i) => {
           const d = dice[i];
           const prevHeld = d.held;
@@ -1256,14 +1399,23 @@
       setCupHighlight(f) { cupHighlight = !!f; bandTop.material = cupHighlight ? brassGlowMat : brassMat; },
       celebrate() { triggerSparkles(); },
       resetTray() {
-        rollPhase = "idle"; phaseTimer = 0;
+        rollPhase = "idle";
+        phaseTimer = 0;
+        dumpReleased = false;
+        activeUnheldIndices = [];
         cupGroup.position.copy(cupRestPos);
         cupGroup.rotation.copy(cupRestRot);
         dice.forEach((d, i) => {
-          d.rolling = false; d.sliding = false; d.held = false;
+          d.rolling = false;
+          d.sliding = false;
+          d.scooping = false;
+          d.inCup = false;
+          d.held = false;
           d.value = [1, 2, 3, 4, 5][i];
           d.trayPos.copy(initialFeltSpots[i]);
           d.trayYaw = (i - 2) * 0.14;
+          d.mesh.visible = true;
+          d.mesh.scale.set(1, 1, 1);
           d.mesh.position.copy(d.trayPos);
           d.mesh.quaternion.copy(targetQuatForValue(d.value, d.trayYaw));
           slotGlowRings[i].material.color.set("#9C7A3D");
@@ -1313,8 +1465,12 @@
     const clock = new THREE.Clock();
     let animFrameId = 0;
 
+    function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
+    function easeInOutCubic(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
+
     function step(dt) {
       const t = clock.getElapsedTime();
+
       if (rollPhase === "idle") {
         if (cupHighlight) {
           cupGroup.position.y = cupRestPos.y + Math.sin(t * 3.4) * 0.06;
@@ -1325,58 +1481,168 @@
           cupGroup.rotation.y += (cupRestRot.y - cupGroup.rotation.y) * Math.min(1, dt * 6);
           cupGroup.rotation.z += (cupRestRot.z - cupGroup.rotation.z) * Math.min(1, dt * 6);
         }
-      }
+      } else if (rollPhase === "scoop") {
+        // Phase 1: Lift cup & scoop unheld dice cleanly into its mouth
+        phaseTimer += dt;
+        const p = Math.min(1, phaseTimer / SCOOP_DURATION);
+        const ease = easeOutCubic(p);
+        cupGroup.position.lerpVectors(cupRestPos, cupScoopPos, ease);
+        cupGroup.rotation.x = THREE.MathUtils.lerp(cupRestRot.x, cupScoopRot.x, ease);
+        cupGroup.rotation.y = THREE.MathUtils.lerp(cupRestRot.y, cupScoopRot.y, ease);
+        cupGroup.rotation.z = THREE.MathUtils.lerp(cupRestRot.z, cupScoopRot.z, ease);
 
-      if (rollPhase === "toCenter") {
-        phaseTimer += dt;
-        const p = Math.min(1, phaseTimer / 0.24);
-        const ease = 1 - Math.pow(1 - p, 3);
-        cupGroup.position.lerpVectors(cupRestPos, cupCenterPos, ease);
-        cupGroup.rotation.x = THREE.MathUtils.lerp(cupRestRot.x, 0.25, ease);
-        cupGroup.rotation.z = THREE.MathUtils.lerp(cupRestRot.z, 0.52, ease);
-        if (p >= 1) { rollPhase = "shaking"; phaseTimer = 0; }
-      } else if (rollPhase === "shaking") {
-        phaseTimer += dt;
-        shakeBurstCooldown -= dt;
-        const freq = 26;
-        const env = Math.sin(Math.min(1, phaseTimer / 0.56) * Math.PI);
-        cupGroup.position.x = cupCenterPos.x + Math.sin(phaseTimer * freq) * 0.42 * (0.4 + 0.6 * env);
-        cupGroup.position.y = cupCenterPos.y + Math.abs(Math.cos(phaseTimer * freq)) * 0.26;
-        cupGroup.position.z = cupCenterPos.z + Math.cos(phaseTimer * freq * 0.5) * 0.14;
-        cupGroup.rotation.z = 0.56 + Math.sin(phaseTimer * freq) * 0.34;
-        cupGroup.rotation.x = 0.28 + Math.cos(phaseTimer * freq) * 0.22;
-        if (shakeBurstCooldown <= 0) {
-          SoundEngine.playCupRattleBurst(currentRollIsOpponent ? 0.58 : 0.92);
-          shakeBurstCooldown = 0.105 + Math.random() * 0.04;
+        getCupMouthWorld(tmpMouthWorld, tmpInnerWorld);
+
+        let allInside = true;
+        dice.forEach((die) => {
+          if (!die.scooping) return;
+          if (die.scoopDelay > 0) {
+            die.scoopDelay -= dt;
+            allInside = false;
+            return;
+          }
+          die.scoopProgress = Math.min(1, die.scoopProgress + dt / (SCOOP_DURATION * 0.86));
+          const sp = die.scoopProgress;
+          if (sp < 1) allInside = false;
+
+          if (sp < 0.72) {
+            // Smooth arc from table up and over the rim right into the open mouth
+            const u = sp / 0.72;
+            const eu = easeInOutCubic(u);
+            die.mesh.position.lerpVectors(die.scoopStart, tmpMouthWorld, eu);
+            die.mesh.position.y += Math.sin(u * Math.PI) * 1.12;
+            const sc = THREE.MathUtils.lerp(1.0, 0.62, eu);
+            die.mesh.scale.set(sc, sc, sc);
+            die.mesh.quaternion.copy(die.scoopStartQuat).premultiply(
+              new THREE.Quaternion().setFromAxisAngle(die.scoopSpinAxis, u * 4.5)
+            );
+            die.mesh.visible = true;
+          } else {
+            // Drop inside cup walls & shrink away cleanly so exterior never clips
+            const u = (sp - 0.72) / 0.28;
+            die.mesh.position.lerpVectors(tmpMouthWorld, tmpInnerWorld, u);
+            const sc = THREE.MathUtils.lerp(0.62, 0.28, u);
+            die.mesh.scale.set(sc, sc, sc);
+            if (u >= 0.68) {
+              die.mesh.visible = false;
+            }
+          }
+
+          if (sp >= 1) {
+            die.scooping = false;
+            die.inCup = true;
+            die.mesh.visible = false;
+            die.mesh.scale.set(1, 1, 1);
+            SoundEngine.playDieBounce(0.24, true);
+          }
+        });
+
+        if (p >= 1 && allInside) {
+          rollPhase = "shake";
+          phaseTimer = 0;
+          lastRattlePeak = -1;
         }
-        if (phaseTimer >= 0.56) { rollPhase = "pouring"; phaseTimer = 0; launchUnheldDice(); }
-      } else if (rollPhase === "pouring") {
+      } else if (rollPhase === "shake") {
+        // Phase 2: Brisk realistic shake synced to Web Audio API dice-in-cup rattle bursts
         phaseTimer += dt;
-        const p = Math.min(1, phaseTimer / 0.26);
-        const ease = 1 - Math.pow(1 - p, 2);
-        cupGroup.rotation.z = THREE.MathUtils.lerp(0.65, 1.98, ease);
-        cupGroup.rotation.x = THREE.MathUtils.lerp(0.3, 0.15, ease);
-        cupGroup.position.y = THREE.MathUtils.lerp(cupCenterPos.y, 1.92, ease);
-        cupGroup.position.x = THREE.MathUtils.lerp(cupCenterPos.x, 1.45, ease);
-        if (p >= 1) { rollPhase = "tumbling"; phaseTimer = 0; }
-      } else if (rollPhase === "tumbling") {
+        const p = Math.min(1, phaseTimer / SHAKE_DURATION);
+        const moveEase = Math.min(1, phaseTimer / 0.14);
+        const baseX = THREE.MathUtils.lerp(cupScoopPos.x, cupShakePos.x, easeOutCubic(moveEase));
+        const baseY = THREE.MathUtils.lerp(cupScoopPos.y, cupShakePos.y, easeOutCubic(moveEase));
+        const baseZ = THREE.MathUtils.lerp(cupScoopPos.z, cupShakePos.z, easeOutCubic(moveEase));
+
+        const freq = 29; // Brisk ~4.6 full shakes per second
+        const env = Math.sin(p * Math.PI);
+        const amp = 0.45 + 0.55 * env;
+        const phaseAngle = phaseTimer * freq;
+
+        cupGroup.position.x = baseX + Math.sin(phaseAngle) * 0.36 * amp;
+        cupGroup.position.y = baseY + Math.abs(Math.sin(phaseAngle)) * 0.34 * amp;
+        cupGroup.position.z = baseZ + Math.cos(phaseAngle * 0.5) * 0.15 * amp;
+        cupGroup.rotation.x = 0.24 + Math.cos(phaseAngle) * 0.26 * amp;
+        cupGroup.rotation.y = -0.14 + Math.sin(phaseAngle * 0.5) * 0.18 * amp;
+        cupGroup.rotation.z = 0.38 + Math.sin(phaseAngle) * 0.42 * amp;
+
+        // Fire a rattle burst on every half-cycle reversal (dice striking top/bottom of cup!)
+        const peakIndex = Math.floor(phaseAngle / Math.PI);
+        if (peakIndex > lastRattlePeak && p < 0.94) {
+          lastRattlePeak = peakIndex;
+          const intensity = (currentRollIsOpponent ? 0.56 : 0.92) * (0.68 + 0.32 * env);
+          SoundEngine.playCupRattleBurst(intensity);
+          if (peakIndex % 2 === 0) triggerHaptic("shake");
+        }
+
+        if (phaseTimer >= SHAKE_DURATION) {
+          if (activeUnheldIndices.length === 0) {
+            rollPhase = "returnCup";
+          } else {
+            rollPhase = "dump";
+          }
+          phaseTimer = 0;
+        }
+      } else if (rollPhase === "dump") {
+        // Phase 3: Tip cup smoothly downward toward tray center & release dice right out the mouth
         phaseTimer += dt;
-        cupGroup.position.lerp(cupRestPos, Math.min(1, dt * 4.5));
-        cupGroup.rotation.x += (cupRestRot.x - cupGroup.rotation.x) * Math.min(1, dt * 4.5);
-        cupGroup.rotation.y += (cupRestRot.y - cupGroup.rotation.y) * Math.min(1, dt * 4.5);
-        cupGroup.rotation.z += (cupRestRot.z - cupGroup.rotation.z) * Math.min(1, dt * 4.5);
+        const p = Math.min(1, phaseTimer / DUMP_DURATION);
+        if (p < DUMP_RELEASE_PROGRESS) {
+          const u = easeInOutCubic(p / DUMP_RELEASE_PROGRESS);
+          cupGroup.position.lerpVectors(cupShakePos, cupPourPos, u);
+          cupGroup.rotation.x = THREE.MathUtils.lerp(0.24, cupPourRot.x, u);
+          cupGroup.rotation.y = THREE.MathUtils.lerp(-0.14, cupPourRot.y, u);
+          cupGroup.rotation.z = THREE.MathUtils.lerp(0.38, cupPourRot.z, u);
+        } else {
+          // Slight pouring shake/follow-through right as dice exit the rim
+          const u = (p - DUMP_RELEASE_PROGRESS) / (1 - DUMP_RELEASE_PROGRESS);
+          const recoil = Math.sin(u * Math.PI) * 0.14;
+          cupGroup.position.set(cupPourPos.x - recoil * 0.25, cupPourPos.y + recoil * 0.28, cupPourPos.z);
+          cupGroup.rotation.set(cupPourRot.x, cupPourRot.y, cupPourRot.z + recoil * 0.45);
+        }
+
+        if (!dumpReleased && p >= DUMP_RELEASE_PROGRESS) {
+          dumpReleased = true;
+          releaseDiceFromCupMouth();
+        }
+
+        if (p >= 1) {
+          rollPhase = "tumble";
+          phaseTimer = 0;
+        }
+      } else if (rollPhase === "tumble") {
+        // Hold cup lightly tipped until dice finish tumbling, then transition to returnCup
+        phaseTimer += dt;
+        cupGroup.position.lerp(cupRestPos, Math.min(1, dt * 1.4));
+        cupGroup.rotation.x += (cupRestRot.x - cupGroup.rotation.x) * Math.min(1, dt * 1.4);
+        cupGroup.rotation.y += (cupRestRot.y - cupGroup.rotation.y) * Math.min(1, dt * 1.4);
+        cupGroup.rotation.z += (cupRestRot.z - cupGroup.rotation.z) * Math.min(1, dt * 1.4);
+      } else if (rollPhase === "returnCup") {
+        // Phase 6: Smoothly lift the cup upright and slide back to its resting spot
+        phaseTimer += dt;
+        const p = Math.min(1, phaseTimer / RETURN_DURATION);
+        const ease = easeOutCubic(p);
+        cupGroup.position.lerp(cupRestPos, Math.max(ease * 0.55, Math.min(1, dt * 10)));
+        cupGroup.rotation.x = THREE.MathUtils.lerp(cupGroup.rotation.x, cupRestRot.x, Math.max(ease * 0.55, Math.min(1, dt * 10)));
+        cupGroup.rotation.y = THREE.MathUtils.lerp(cupGroup.rotation.y, cupRestRot.y, Math.max(ease * 0.55, Math.min(1, dt * 10)));
+        cupGroup.rotation.z = THREE.MathUtils.lerp(cupGroup.rotation.z, cupRestRot.z, Math.max(ease * 0.55, Math.min(1, dt * 10)));
+        if (p >= 1) {
+          cupGroup.position.copy(cupRestPos);
+          cupGroup.rotation.copy(cupRestRot);
+          rollPhase = "idle";
+          phaseTimer = 0;
+          if (!lastNotifiedComplete) {
+            lastNotifiedComplete = true;
+            notify("onRollAnimationComplete");
+          }
+        }
       }
 
-      const minX = -TRAY_W * 0.5 + 0.56;
-      const maxX = TRAY_W * 0.5 - 0.56;
-      const minZ = TRAY_Z - TRAY_D * 0.5 + 0.56;
-      const maxZ = TRAY_Z + TRAY_D * 0.5 - 0.56;
+      // Update per-die sliding & 4-stage tumbling/bouncing/face-alignment reveal
       let anyRolling = false;
+      const tmpAxis = new THREE.Vector3();
 
       dice.forEach((die) => {
         if (die.sliding) {
           die.slideProgress = Math.min(1, die.slideProgress + dt * 4.8);
-          const s = 1 - Math.pow(1 - die.slideProgress, 3);
+          const s = easeOutCubic(die.slideProgress);
           die.mesh.position.lerpVectors(die.slideStart, die.slideEnd, s);
           die.mesh.position.y += Math.sin(die.slideProgress * Math.PI) * 1.15;
           die.mesh.quaternion.slerpQuaternions(die.slideStartQuat, die.slideEndQuat, s);
@@ -1385,63 +1651,118 @@
             SoundEngine.playDieBounce(0.28, die.held);
           }
         }
+
         if (die.rolling) {
           anyRolling = true;
-          if (die.delay > 0) { die.delay -= dt; die.mesh.visible = false; return; }
-          die.mesh.visible = true;
-          die.vel.y -= 26.0 * dt;
-          die.mesh.position.addScaledVector(die.vel, dt);
-          const angSpeed = die.angVel.length();
-          if (angSpeed > 0.01) {
-            const dq = new THREE.Quaternion().setFromAxisAngle(die.angVel.clone().divideScalar(angSpeed), angSpeed * dt);
-            die.mesh.quaternion.premultiply(dq);
-          }
-          if (die.mesh.position.x < minX) { die.mesh.position.x = minX; die.vel.x = Math.abs(die.vel.x) * 0.58; SoundEngine.playDieBounce(Math.abs(die.vel.x) * 0.22, true); }
-          else if (die.mesh.position.x > maxX) { die.mesh.position.x = maxX; die.vel.x = -Math.abs(die.vel.x) * 0.58; SoundEngine.playDieBounce(Math.abs(die.vel.x) * 0.22, true); }
-          if (die.mesh.position.z < minZ) { die.mesh.position.z = minZ; die.vel.z = Math.abs(die.vel.z) * 0.58; SoundEngine.playDieBounce(Math.abs(die.vel.z) * 0.22, true); }
-          else if (die.mesh.position.z > maxZ) { die.mesh.position.z = maxZ; die.vel.z = -Math.abs(die.vel.z) * 0.58; SoundEngine.playDieBounce(Math.abs(die.vel.z) * 0.22, true); }
+          if (die.tumblePhase === "delay") {
+            die.delay -= dt;
+            die.mesh.visible = false;
+            if (die.delay <= 0) {
+              die.tumblePhase = "arc";
+              die.tumbleT = 0;
+              die.mesh.visible = true;
+            }
+          } else if (die.tumblePhase === "arc") {
+            die.tumbleT += dt;
+            const u = Math.min(1, die.tumbleT / die.arcDur);
+            die.mesh.position.lerpVectors(die.spawnPos, die.bounce1Pos, u);
+            // Smooth parabolic gravity curve from cup mouth down onto felt
+            const linY = THREE.MathUtils.lerp(die.spawnPos.y, REST_Y, u);
+            const arcLift = Math.sin(u * Math.PI) * (die.arcApex - Math.max(die.spawnPos.y, REST_Y));
+            die.mesh.position.y = linY + arcLift;
+            // Expand smoothly from inside-cup scale (0.58) to full die size (1.0)
+            const sc = THREE.MathUtils.lerp(0.58, 1.0, easeOutCubic(Math.min(1, u * 1.6)));
+            die.mesh.scale.set(sc, sc, sc);
 
-          if (die.mesh.position.y <= REST_Y) {
-            die.mesh.position.y = REST_Y;
-            const impact = Math.abs(die.vel.y);
-            if (impact > 1.35 && die.bounceCount < 4) {
-              die.vel.y = impact * 0.44;
-              die.vel.x *= 0.72; die.vel.z *= 0.72;
-              die.angVel.multiplyScalar(0.62);
-              die.bounceCount++;
-              SoundEngine.playDieBounce(impact / 9.5, false);
-              if (die.bounceCount === 1) triggerHaptic("land");
-            } else {
-              die.vel.y = 0;
-              die.vel.x *= Math.pow(0.08, dt);
-              die.vel.z *= Math.pow(0.08, dt);
-              die.angVel.multiplyScalar(Math.pow(0.02, dt));
-              die.mesh.quaternion.slerp(die.targetQuat, Math.min(1, dt * 11));
-              die.settleTimer += dt;
-              if (die.settleTimer > 0.36 && die.vel.length() < 0.25) {
-                die.rolling = false;
-                die.mesh.quaternion.copy(die.targetQuat);
-                die.trayPos.copy(die.mesh.position);
+            const angSpeed = die.angVel.length();
+            if (angSpeed > 0.01) {
+              tmpAxis.copy(die.angVel).divideScalar(angSpeed);
+              die.mesh.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(tmpAxis, angSpeed * dt));
+            }
+            if (u >= 1) {
+              die.tumblePhase = "bounce1";
+              die.tumbleT = 0;
+              die.angVel.multiplyScalar(0.52);
+              die.mesh.scale.set(1, 1, 1);
+              SoundEngine.playDieBounce(0.82, false);
+              if (!die.playedLandSound) {
+                die.playedLandSound = true;
+                triggerHaptic("land");
               }
+            }
+          } else if (die.tumblePhase === "bounce1") {
+            die.tumbleT += dt;
+            const u = Math.min(1, die.tumbleT / die.b1Dur);
+            die.mesh.position.lerpVectors(die.bounce1Pos, die.bounce2Pos, easeOutCubic(u));
+            die.mesh.position.y = REST_Y + Math.sin(u * Math.PI) * die.bounce1Height;
+            const angSpeed = die.angVel.length();
+            if (angSpeed > 0.01) {
+              tmpAxis.copy(die.angVel).divideScalar(angSpeed);
+              die.mesh.quaternion.premultiply(new THREE.Quaternion().setFromAxisAngle(tmpAxis, angSpeed * dt));
+            }
+            if (u >= 1) {
+              die.tumblePhase = "bounce2";
+              die.tumbleT = 0;
+              die.bounceStartQuat.copy(die.mesh.quaternion);
+              SoundEngine.playDieBounce(0.42, false);
+            }
+          } else if (die.tumblePhase === "bounce2") {
+            die.tumbleT += dt;
+            const u = Math.min(1, die.tumbleT / die.b2Dur);
+            die.mesh.position.lerpVectors(die.bounce2Pos, die.trayPos, easeOutCubic(u));
+            die.mesh.position.y = REST_Y + Math.sin(u * Math.PI) * die.bounce2Height;
+            // Ease quaternion right into exact top-facing result during final bounce
+            die.mesh.quaternion.slerpQuaternions(die.bounceStartQuat, die.targetQuat, easeOutCubic(u));
+            if (u >= 1) {
+              die.tumblePhase = "settle";
+              die.tumbleT = 0;
+              SoundEngine.playDieBounce(0.18, false);
+            }
+          } else if (die.tumblePhase === "settle") {
+            die.tumbleT += dt;
+            const u = Math.min(1, die.tumbleT / die.settleDur);
+            die.mesh.position.copy(die.trayPos);
+            die.mesh.position.y = REST_Y + Math.sin(u * Math.PI) * 0.02;
+            die.mesh.quaternion.copy(die.targetQuat);
+            if (u >= 1) {
+              die.rolling = false;
+              die.mesh.visible = true;
+              die.mesh.scale.set(1, 1, 1);
+              die.mesh.position.copy(die.trayPos);
+              die.mesh.quaternion.copy(die.targetQuat);
             }
           }
         }
+
+        // Dynamic soft contact shadow (fades cleanly while die is hidden inside cup)
         die.shadowDisc.visible = die.mesh.visible;
-        const hAbove = Math.max(0, die.mesh.position.y - REST_Y);
-        const sScale = 1 + hAbove * 0.22;
-        die.shadowDisc.scale.set(sScale, sScale, 1);
-        die.shadowDisc.position.set(die.mesh.position.x + hAbove * 0.08, die.held ? 0.150 : FELT_Y + 0.008, die.mesh.position.z + hAbove * 0.06);
-        die.shadowDisc.material.opacity = Math.max(0.18, 0.72 - hAbove * 0.20);
+        if (die.mesh.visible) {
+          const baseY = die.held ? RAIL_REST_Y : REST_Y;
+          const hAbove = Math.max(0, die.mesh.position.y - baseY);
+          const sScale = (1 + hAbove * 0.18) * die.mesh.scale.x;
+          die.shadowDisc.scale.set(sScale, sScale, 1);
+          die.shadowDisc.position.set(
+            die.mesh.position.x + hAbove * 0.08,
+            die.held ? 0.150 : FELT_Y + 0.008,
+            die.mesh.position.z + hAbove * 0.06
+          );
+          die.shadowDisc.material.opacity = Math.max(0.14, (0.72 - hAbove * 0.22) * die.mesh.scale.x);
+        }
       });
 
-      resolveDieCollisions();
-
-      if (rollPhase === "tumbling" && (!anyRolling || phaseTimer > 2.2)) {
+      // Transition from tumble -> returnCup as soon as all dice have settled cleanly
+      if (rollPhase === "tumble" && (!anyRolling || phaseTimer > 1.35)) {
         dice.forEach((d) => {
-          if (d.rolling) { d.rolling = false; d.mesh.visible = true; d.mesh.position.y = REST_Y; d.mesh.quaternion.copy(d.targetQuat); d.trayPos.copy(d.mesh.position); }
+          if (d.rolling) {
+            d.rolling = false;
+            d.mesh.visible = true;
+            d.mesh.scale.set(1, 1, 1);
+            d.mesh.position.copy(d.trayPos);
+            d.mesh.quaternion.copy(d.targetQuat);
+          }
         });
-        rollPhase = "idle";
-        if (!lastNotifiedComplete) { lastNotifiedComplete = true; notify("onRollAnimationComplete"); }
+        rollPhase = "returnCup";
+        phaseTimer = 0;
       }
 
       if (sparkleLife > 0) {

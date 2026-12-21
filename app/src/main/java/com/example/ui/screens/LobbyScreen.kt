@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.People
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -99,6 +100,7 @@ fun LobbyScreen(
     onGuestNameChange: (String) -> Unit,
     onToggleMute: () -> Unit,
     onPlayVsBot: () -> Unit,
+    onOpenFriends: () -> Unit,
     onOpenMultiplayerLobby: () -> Unit,
     onSignOut: () -> Unit,
     onAuthSuccess: () -> Unit,
@@ -389,7 +391,35 @@ fun LobbyScreen(
                         }
                     }
 
-                    // 3. How to Play / Rules
+                    // 3. Friends & Invites
+                    RivetedPlankButton(
+                        onClick = onOpenFriends,
+                        variant = PlankButtonVariant.WALNUT_CARVED,
+                        testTag = "open_friends_button",
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.People,
+                                contentDescription = null,
+                                tint = BrassBright,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Text(
+                                text = "Friends & Invites",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = ParchmentLight,
+                            )
+                        }
+                    }
+
+                    // 4. How to Play / Rules
                     RivetedPlankButton(
                         onClick = { showRulesOverlay = true },
                         variant = PlankButtonVariant.WALNUT_CARVED,

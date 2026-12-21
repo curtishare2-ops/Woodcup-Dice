@@ -182,8 +182,13 @@ fun DiceTableWebView(
     DisposableEffect(Unit) {
         onDispose {
             webViewRef?.let { wv ->
+                try {
+                    wv.evaluateJavascript("window.TimberScene?.stopAndReset();", null)
+                } catch (_: Exception) {
+                }
                 wv.removeJavascriptInterface("TimberBridge")
                 wv.stopLoading()
+                wv.onPause()
                 wv.destroy()
             }
             webViewRef = null

@@ -23,12 +23,57 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function isValidFriendCode(code) {
+      return code is string && code.size() == 7 && code.matches('^WD-[A-Z0-9]{4}$');
+    }
+
     function isValidPlayerProfile(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40 &&
              data.gamesPlayed is int && data.gamesPlayed >= 0 && data.gamesPlayed <= 1000000 &&
              data.wins is int && data.wins >= 0 && data.wins <= data.gamesPlayed &&
              data.highScore is int && data.highScore >= 0 && data.highScore <= 2500 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFriendProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40 &&
+             data.displayNameLower is string && data.displayNameLower.size() >= 1 && data.displayNameLower.size() <= 40 &&
+             (!('emailLower' in data) || (data.emailLower is string && data.emailLower.size() <= 120)) &&
+             isValidFriendCode(data.friendCode) &&
+             data.presence in ['online', 'in_game', 'offline'] &&
+             (!('activeMatchId' in data) || (data.activeMatchId is string && data.activeMatchId.size() <= 128)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFriendship(data) {
+      return data.memberUids is list && data.memberUids.size() == 2 &&
+             data.memberUids[0] is string && data.memberUids[1] is string &&
+             data.requesterUid is string && data.requesterUid in data.memberUids &&
+             data.recipientUid is string && data.recipientUid in data.memberUids &&
+             data.requesterUid != data.recipientUid &&
+             data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 40 &&
+             data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 40 &&
+             isValidFriendCode(data.requesterCode) &&
+             isValidFriendCode(data.recipientCode) &&
+             data.status in ['pending', 'accepted'] &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidGameInvite(data) {
+      return data.memberUids is list && data.memberUids.size() == 2 &&
+             data.memberUids[0] is string && data.memberUids[1] is string &&
+             data.fromUid is string && data.fromUid in data.memberUids &&
+             data.toUid is string && data.toUid in data.memberUids &&
+             data.fromUid != data.toUid &&
+             data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 40 &&
+             data.toName is string && data.toName.size() >= 1 && data.toName.size() <= 40 &&
+             data.matchId is string && data.matchId.size() >= 1 && data.matchId.size() <= 128 &&
+             data.roomCode is string && data.roomCode.size() == 6 && data.roomCode.matches('^[A-Z0-9]{6}$') &&
+             data.status in ['pending', 'accepted', 'declined', 'cancelled'] &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -98,16 +143,107 @@ service cloud.firestore {
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
     }
 
-    // 2. Shared multiplayer match rooms
-    match /matches/{matchId} {
-      allow get: if isSignedIn() && isValidId(matchId) && (
-        request.auth.uid in existing().memberUids ||
-        (existing().status == 'waiting' && existing().openLobby == true)
-      );
+    // 2. Discoverable friend directory (Friend Code, username/email lookup, online presence)
+    match /friendProfiles/{userId} {
+      allow get, list: if isSignedIn();
 
-      allow list: if isSignedIn() && (
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'displayNameLower', 'friendCode', 'presence', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'displayNameLower', 'emailLower', 'friendCode', 'presence', 'activeMatchId', 'updatedAt']) &&
+                       isValidFriendProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().friendCode == existing().friendCode &&
+                       isValidFriendProfile(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'displayNameLower', 'emailLower', 'presence', 'activeMatchId', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // 3. Bilateral friendships & pending requests
+    match /friendships/{friendshipId} {
+      allow get, list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(friendshipId) &&
+                       incoming().requesterUid == request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       incoming().keys().hasAll([
+                         'memberUids', 'requesterUid', 'recipientUid',
+                         'requesterName', 'recipientName', 'requesterCode', 'recipientCode',
+                         'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'memberUids', 'requesterUid', 'recipientUid',
+                         'requesterName', 'recipientName', 'requesterCode', 'recipientCode',
+                         'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidFriendship(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(friendshipId) &&
+                       request.auth.uid == existing().recipientUid &&
+                       existing().status == 'pending' &&
+                       incoming().status == 'accepted' &&
+                       incoming().memberUids == existing().memberUids &&
+                       incoming().requesterUid == existing().requesterUid &&
+                       incoming().recipientUid == existing().recipientUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidFriendship(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(friendshipId) && request.auth.uid in existing().memberUids;
+    }
+
+    // 4. Private room invites between friends
+    match /gameInvites/{inviteId} {
+      allow get, list: if isSignedIn() && request.auth.uid in existing().memberUids;
+
+      allow create: if isSignedIn() &&
+                       isValidId(inviteId) &&
+                       incoming().fromUid == request.auth.uid &&
+                       incoming().status == 'pending' &&
+                       incoming().keys().hasAll([
+                         'memberUids', 'fromUid', 'fromName', 'toUid', 'toName',
+                         'matchId', 'roomCode', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'memberUids', 'fromUid', 'fromName', 'toUid', 'toName',
+                         'matchId', 'roomCode', 'status', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidGameInvite(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(inviteId) &&
+                       request.auth.uid in existing().memberUids &&
+                       existing().status == 'pending' &&
+                       incoming().memberUids == existing().memberUids &&
+                       incoming().fromUid == existing().fromUid &&
+                       incoming().toUid == existing().toUid &&
+                       incoming().matchId == existing().matchId &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidGameInvite(incoming()) &&
+                       (
+                         (request.auth.uid == existing().toUid && incoming().status in ['accepted', 'declined']) ||
+                         (request.auth.uid == existing().fromUid && incoming().status == 'cancelled')
+                       ) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']);
+
+      allow delete: if isSignedIn() && isValidId(inviteId) && request.auth.uid in existing().memberUids;
+    }
+
+    // 5. Shared multiplayer match rooms (public openLobby or private by roomCode/invite)
+    match /matches/{matchId} {
+      allow get, list: if isSignedIn() && (
         request.auth.uid in existing().memberUids ||
-        (existing().status == 'waiting' && existing().openLobby == true)
+        existing().status == 'waiting'
       );
 
       allow create: if isSignedIn() &&
@@ -151,7 +287,7 @@ service cloud.firestore {
                        incoming().roomCode == existing().roomCode &&
                        incoming().createdAt == existing().createdAt &&
                        (
-                         // Action 1: Join a waiting lobby
+                         // Action 1: Join a waiting lobby (public or private by code/invite)
                          (
                            existing().status == 'waiting' &&
                            !('guestId' in existing()) &&

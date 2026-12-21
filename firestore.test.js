@@ -256,3 +256,148 @@ test("Match lifecycle: create, discover open lobby, join, roll, score, finish, t
     })
   );
 });
+
+test("Friends directory, bilateral friendships, and private room invites", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const charlieDb = testEnv.authenticatedContext(CHARLIE_UID).firestore();
+  const now = new Date(Date.now() - 2000);
+
+  // 1. Alice and Bob publish discoverable friend profiles
+  await assertSucceeds(
+    aliceDb.collection("friendProfiles").doc(ALICE_UID).set({
+      userId: ALICE_UID,
+      displayName: "Alice",
+      displayNameLower: "alice",
+      emailLower: "alice@example.com",
+      friendCode: "WD-4821",
+      presence: "online",
+      updatedAt: now,
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("friendProfiles").doc(BOB_UID).set({
+      userId: BOB_UID,
+      displayName: "Bob",
+      displayNameLower: "bob",
+      friendCode: "WD-7315",
+      presence: "online",
+      updatedAt: now,
+    })
+  );
+
+  // Bob cannot impersonate Alice's friend profile
+  await assertFails(
+    bobDb.collection("friendProfiles").doc(ALICE_UID).update({
+      presence: "offline",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Bob looks up Alice by Friend Code
+  await assertSucceeds(
+    bobDb.collection("friendProfiles").where("friendCode", "==", "WD-4821").get()
+  );
+
+  // 2. Alice sends a friend request to Bob
+  const fsId = `${ALICE_UID}_${BOB_UID}`;
+  await assertSucceeds(
+    aliceDb.collection("friendships").doc(fsId).set({
+      memberUids: [ALICE_UID, BOB_UID],
+      requesterUid: ALICE_UID,
+      recipientUid: BOB_UID,
+      requesterName: "Alice",
+      recipientName: "Bob",
+      requesterCode: "WD-4821",
+      recipientCode: "WD-7315",
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Charlie cannot read or accept Alice/Bob's friendship
+  await assertFails(charlieDb.collection("friendships").doc(fsId).get());
+  await assertFails(
+    charlieDb.collection("friendships").doc(fsId).update({
+      status: "accepted",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Alice cannot self-accept her own outgoing request
+  await assertFails(
+    aliceDb.collection("friendships").doc(fsId).update({
+      status: "accepted",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Bob accepts
+  await assertSucceeds(
+    bobDb.collection("friendships").doc(fsId).update({
+      status: "accepted",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // 3. Alice creates a PRIVATE room (openLobby: false) and invites Bob
+  await assertSucceeds(
+    aliceDb.collection("matches").doc("priv_1").set({
+      ...validMatchPayload(ALICE_UID, "Alice"),
+      roomCode: "PRV420",
+      openLobby: false,
+    })
+  );
+
+  // Bob can find the waiting private room by code
+  await assertSucceeds(
+    bobDb.collection("matches")
+      .where("roomCode", "==", "PRV420")
+      .where("status", "==", "waiting")
+      .get()
+  );
+
+  // Alice sends game invite to Bob
+  await assertSucceeds(
+    aliceDb.collection("gameInvites").doc("inv_1").set({
+      memberUids: [ALICE_UID, BOB_UID],
+      fromUid: ALICE_UID,
+      fromName: "Alice",
+      toUid: BOB_UID,
+      toName: "Bob",
+      matchId: "priv_1",
+      roomCode: "PRV420",
+      status: "pending",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Charlie cannot read or respond to Bob's invite
+  await assertFails(charlieDb.collection("gameInvites").doc("inv_1").get());
+  await assertFails(
+    charlieDb.collection("gameInvites").doc("inv_1").update({
+      status: "accepted",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Bob accepts invite & joins private room
+  await assertSucceeds(
+    bobDb.collection("gameInvites").doc("inv_1").update({
+      status: "accepted",
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+  await assertSucceeds(
+    bobDb.collection("matches").doc("priv_1").update({
+      guestId: BOB_UID,
+      guestName: "Bob",
+      memberUids: [ALICE_UID, BOB_UID],
+      status: "active",
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+});
+

@@ -59,6 +59,7 @@ enum class GameMode {
 
 sealed interface AppScreen {
     data object Lobby : AppScreen
+    data object Friends : AppScreen
     data object MultiplayerLobby : AppScreen
     data class Game(val mode: GameMode, val matchId: String? = null) : AppScreen
 }

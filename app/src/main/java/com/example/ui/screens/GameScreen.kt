@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,9 +56,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -85,6 +93,7 @@ import com.example.ui.theme.MahoganyElevated
 import com.example.ui.theme.MahoganySurface
 import com.example.ui.theme.ParchmentLight
 import com.example.ui.theme.ParchmentMid
+import com.example.ui.theme.SepiaInk
 import com.example.ui.theme.WalnutDark
 import com.example.ui.theme.WalnutDeep
 
@@ -368,47 +377,13 @@ fun GameScreen(
             )
         }
 
-        // Leave Match Confirmation Dialog
+        // Stitched Parchment / Wood Leave Match Confirmation Modal
         if (showLeaveDialog) {
-            AlertDialog(
-                onDismissRequest = { showLeaveDialog = false },
-                containerColor = MahoganySurface,
-                titleContentColor = BrassBright,
-                textContentColor = ParchmentLight,
-                title = {
-                    Text(
-                        text = "Leave Match?",
-                        style = MaterialTheme.typography.titleLarge,
-                    )
-                },
-                text = {
-                    Text(
-                        text = if (state.mode == GameMode.MULTIPLAYER) {
-                            "Leaving now will end this online match and return you to the lobby."
-                        } else {
-                            "Your current match against Bot 1 will be reset and you will return to the lobby."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
-                },
-                confirmButton = {
-                    BrassEmbossedButton(
-                        onClick = {
-                            showLeaveDialog = false
-                            onConfirmLeave()
-                        },
-                        testTag = "confirm_leave_button",
-                    ) {
-                        Text("Leave")
-                    }
-                },
-                dismissButton = {
-                    TextButton(
-                        onClick = { showLeaveDialog = false },
-                        modifier = Modifier.testTag("cancel_leave_button"),
-                    ) {
-                        Text("Stay", color = BrassBright)
-                    }
+            LeaveMatchConfirmationModal(
+                onStay = { showLeaveDialog = false },
+                onLeave = {
+                    showLeaveDialog = false
+                    onConfirmLeave()
                 },
             )
         }
@@ -437,16 +412,34 @@ private fun TopScoreboardPlank(
                     .padding(horizontal = 4.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                // Leave match button (>= 48dp touch target)
-                IconButton(
-                    onClick = onLeaveClick,
-                    modifier = Modifier.testTag("leave_match_button"),
+                // Carved wooden Leave Game exit tag with subtle brass trim (>= 48dp touch height via padding)
+                Box(
+                    modifier = Modifier
+                        .padding(start = 2.dp, end = 4.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Brush.verticalGradient(listOf(Color(0xFF4F2D1A), WalnutDeep)))
+                        .border(BorderStroke(1.2.dp, BrassPrimary.copy(alpha = 0.85f)), RoundedCornerShape(10.dp))
+                        .testTag("leave_match_button")
+                        .clickable(onClick = onLeaveClick)
+                        .padding(horizontal = 8.dp, vertical = 12.dp),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
-                        contentDescription = "Leave match and return to lobby",
-                        tint = ParchmentMid,
-                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ExitToApp,
+                            contentDescription = "Leave Game",
+                            tint = BrassBright,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = "Leave",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = ParchmentLight,
+                            maxLines = 1,
+                        )
+                    }
                 }
 
                 // Local Player Carved Nameplate
@@ -756,6 +749,113 @@ private fun MatchEndOverlay(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text("Return to Lobby", style = MaterialTheme.typography.labelLarge, color = ParchmentLight)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LeaveMatchConfirmationModal(
+    onStay: () -> Unit,
+    onLeave: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.68f))
+            .clickable(onClick = onStay)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 400.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(Brush.verticalGradient(listOf(ParchmentLight, ParchmentMid)))
+                .border(BorderStroke(3.dp, CedarTrim), RoundedCornerShape(18.dp))
+                .drawBehind {
+                    val inset = 8.dp.toPx()
+                    drawRoundRect(
+                        color = BrassDeep.copy(alpha = 0.55f),
+                        topLeft = Offset(inset, inset),
+                        size = Size(size.width - inset * 2, size.height - inset * 2),
+                        cornerRadius = CornerRadius(12.dp.toPx()),
+                        style = Stroke(
+                            width = 1.5.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f),
+                        ),
+                    )
+                }
+                .clickable(enabled = false) {}
+                .padding(22.dp),
+        ) {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = "Leave current match?",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = SepiaInk,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Your progress in this game will be lost.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SepiaInk.copy(alpha = 0.85f),
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(20.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    RivetedPlankButton(
+                        onClick = onStay,
+                        variant = PlankButtonVariant.EMERALD_FELT,
+                        testTag = "cancel_leave_button",
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Stay in Game",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = ParchmentLight,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    RivetedPlankButton(
+                        onClick = onLeave,
+                        variant = PlankButtonVariant.OAK_BRASS,
+                        testTag = "confirm_leave_button",
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Leave Match",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = ParchmentLight,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }

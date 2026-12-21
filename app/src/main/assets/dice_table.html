@@ -141,6 +141,15 @@
 
     setMuted(m) { this.muted = !!m; },
 
+    stopAll() {
+      this.muted = true;
+      if (this.ctx) {
+        try { this.ctx.close().catch(() => {}); } catch (_) {}
+        this.ctx = null;
+        this.noiseBuffer = null;
+      }
+    },
+
     playCupRattleBurst(intensity = 0.8) {
       const ctx = this.ensureContext();
       if (!ctx || !this.noiseBuffer) return;
@@ -412,6 +421,7 @@
       setCupHighlight() {},
       celebrate() { SoundEngine.playCelebrate(); triggerHaptic("celebrate"); },
       resetTray() { values = [1, 2, 3, 4, 5]; held = [false, false, false, false, false]; animPhase = "idle"; },
+      stopAndReset() { animPhase = "idle"; animT = 0; SoundEngine.stopAll(); cancelAnimationFrame(rafId); },
     };
 
     window.addEventListener("pagehide", () => cancelAnimationFrame(rafId));
@@ -1398,6 +1408,17 @@
       setInteractive(f) { isInteractive = !!f; },
       setCupHighlight(f) { cupHighlight = !!f; bandTop.material = cupHighlight ? brassGlowMat : brassMat; },
       celebrate() { triggerSparkles(); },
+      stopAndReset() {
+        rollPhase = "idle";
+        phaseTimer = 0;
+        dumpReleased = false;
+        activeUnheldIndices = [];
+        SoundEngine.stopAll();
+        if (activeCleanup) {
+          activeCleanup();
+          activeCleanup = null;
+        }
+      },
       resetTray() {
         rollPhase = "idle";
         phaseTimer = 0;

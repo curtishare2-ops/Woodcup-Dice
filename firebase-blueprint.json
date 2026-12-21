@@ -5,42 +5,78 @@
       "description": "Authenticated player lifetime statistics and display name, strictly isolated to owner.",
       "type": "object",
       "properties": {
-        "userId": {
-          "type": "string",
-          "description": "Firebase Auth UID of the player."
-        },
-        "displayName": {
-          "type": "string",
-          "description": "Player display name shown in multiplayer matches."
-        },
-        "gamesPlayed": {
-          "type": "integer",
-          "description": "Total completed matches."
-        },
-        "wins": {
-          "type": "integer",
-          "description": "Total wins."
-        },
-        "highScore": {
-          "type": "integer",
-          "description": "Best single-match score."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp written with FieldValue.serverTimestamp()."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp written with FieldValue.serverTimestamp()."
-        }
+        "userId": { "type": "string", "description": "Firebase Auth UID of the player." },
+        "displayName": { "type": "string", "description": "Player display name shown in multiplayer matches." },
+        "gamesPlayed": { "type": "integer", "description": "Total completed matches." },
+        "wins": { "type": "integer", "description": "Total wins." },
+        "highScore": { "type": "integer", "description": "Best single-match score." },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "displayName", "gamesPlayed", "wins", "highScore", "createdAt", "updatedAt"]
     },
+    "FriendProfile": {
+      "title": "FriendProfile",
+      "description": "Discoverable Woodcup Dice card used for friend codes, username/email lookup, and online presence.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "displayNameLower": { "type": "string" },
+        "emailLower": { "type": "string" },
+        "friendCode": { "type": "string" },
+        "presence": { "type": "string", "enum": ["online", "in_game", "offline"] },
+        "activeMatchId": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "displayNameLower", "friendCode", "presence", "updatedAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Bilateral friend request or accepted friendship between two signed-in players.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "requesterUid": { "type": "string" },
+        "recipientUid": { "type": "string" },
+        "requesterName": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "requesterCode": { "type": "string" },
+        "recipientCode": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "memberUids", "requesterUid", "recipientUid",
+        "requesterName", "recipientName", "requesterCode", "recipientCode",
+        "status", "createdAt", "updatedAt"
+      ]
+    },
+    "GameInvite": {
+      "title": "GameInvite",
+      "description": "Private Woodcup Dice room invitation sent from one player to a friend.",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "fromUid": { "type": "string" },
+        "fromName": { "type": "string" },
+        "toUid": { "type": "string" },
+        "toName": { "type": "string" },
+        "matchId": { "type": "string" },
+        "roomCode": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "memberUids", "fromUid", "fromName", "toUid", "toName",
+        "matchId", "roomCode", "status", "createdAt", "updatedAt"
+      ]
+    },
     "Match": {
       "title": "Match",
-      "description": "Real-time two-player Timber Five match room and turn state.",
+      "description": "Real-time two-player Woodcup Dice match room (public or private) and turn state.",
       "type": "object",
       "properties": {
         "hostId": { "type": "string" },
@@ -48,10 +84,7 @@
         "guestId": { "type": "string" },
         "guestName": { "type": "string" },
         "memberUids": { "type": "array" },
-        "status": {
-          "type": "string",
-          "enum": ["waiting", "active", "finished", "abandoned"]
-        },
+        "status": { "type": "string", "enum": ["waiting", "active", "finished", "abandoned"] },
         "roomCode": { "type": "string" },
         "openLobby": { "type": "boolean" },
         "currentTurnUid": { "type": "string" },
@@ -70,16 +103,8 @@
         "lastScoredPoints": { "type": "integer" },
         "lastScoredByUid": { "type": "string" },
         "winnerId": { "type": "string" },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp written with FieldValue.serverTimestamp()."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp written with FieldValue.serverTimestamp()."
-        }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": [
         "hostId", "hostName", "memberUids", "status", "roomCode", "openLobby",
@@ -92,11 +117,23 @@
   "firestore": {
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/PlayerProfile" },
-      "description": "Private player profile and stats document scoped strictly to owner."
+      "description": "Private player profile and lifetime stats scoped strictly to owner."
+    },
+    "/friendProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/FriendProfile" },
+      "description": "Public-to-signed-in friend code directory and online presence."
+    },
+    "/friendships/{friendshipId}": {
+      "schema": { "$ref": "#/entities/Friendship" },
+      "description": "Bilateral friend requests and accepted friendships."
+    },
+    "/gameInvites/{inviteId}": {
+      "schema": { "$ref": "#/entities/GameInvite" },
+      "description": "Private room invites between signed-in players."
     },
     "/matches/{matchId}": {
       "schema": { "$ref": "#/entities/Match" },
-      "description": "Multiplayer 2-player Timber Five lobby and live match state."
+      "description": "Multiplayer 2-player Woodcup Dice public and private match state."
     }
   }
 }

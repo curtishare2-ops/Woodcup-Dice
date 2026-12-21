@@ -89,14 +89,34 @@ class MultiplayerViewModel(
             )
 
     fun createMatch(onCreated: (MatchRoom) -> Unit) {
+        createRoomInternal(openLobby = true, onCreated = onCreated)
+    }
+
+    fun createPrivateRoom(onCreated: (MatchRoom) -> Unit) {
+        createRoomInternal(openLobby = false, onCreated = onCreated)
+    }
+
+    private fun createRoomInternal(openLobby: Boolean, onCreated: (MatchRoom) -> Unit) {
         if (_actionBusy.value) return
         _actionBusy.value = true
         _actionError.value = null
         viewModelScope.launch {
-            val res = repository.createMatch(displayName)
+            val res = repository.createMatch(displayName, openLobby = openLobby)
             _actionBusy.value = false
             res.onSuccess(onCreated)
                 .onFailure { _actionError.value = it.message ?: "Could not create room." }
+        }
+    }
+
+    fun cancelWaitingRoom(room: MatchRoom, onDone: () -> Unit = {}) {
+        if (_actionBusy.value) return
+        _actionBusy.value = true
+        _actionError.value = null
+        viewModelScope.launch {
+            val res = repository.abandonOrDeleteMatch(room)
+            _actionBusy.value = false
+            res.onSuccess { onDone() }
+                .onFailure { _actionError.value = it.message ?: "Could not cancel room." }
         }
     }
 

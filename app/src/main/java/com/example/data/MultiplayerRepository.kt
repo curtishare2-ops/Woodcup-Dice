@@ -234,7 +234,7 @@ class MultiplayerRepository(
     // Lobby Creation, Joining & Lifecycle
     // -------------------------------------------------------------------------
 
-    suspend fun createMatch(hostDisplayName: String): Result<MatchRoom> {
+    suspend fun createMatch(hostDisplayName: String, openLobby: Boolean = true): Result<MatchRoom> {
         var docPath = "matches"
         return try {
             val uid = requireUserId()
@@ -248,7 +248,7 @@ class MultiplayerRepository(
                 "memberUids" to listOf(uid),
                 "status" to MatchStatus.WAITING.wireValue,
                 "roomCode" to roomCode,
-                "openLobby" to true,
+                "openLobby" to openLobby,
                 "currentTurnUid" to uid,
                 "roundNumber" to 1L,
                 "rollsLeft" to 3L,
@@ -273,7 +273,7 @@ class MultiplayerRepository(
                     memberUids = listOf(uid),
                     status = MatchStatus.WAITING.wireValue,
                     roomCode = roomCode,
-                    openLobby = true,
+                    openLobby = openLobby,
                     currentTurnUid = uid,
                 )
             )
@@ -340,7 +340,6 @@ class MultiplayerRepository(
             val querySnap = db.collection("matches")
                 .whereEqualTo("roomCode", code)
                 .whereEqualTo("status", MatchStatus.WAITING.wireValue)
-                .whereEqualTo("openLobby", true)
                 .limit(1)
                 .get()
                 .await()

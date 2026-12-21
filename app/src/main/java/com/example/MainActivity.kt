@@ -22,16 +22,20 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.auth.attemptAutoSignIn
 import com.example.auth.authStateFlow
 import com.example.auth.signOutFromGoogle
+import com.example.data.FirestoreSocialRepository
+import com.example.data.LocalPreviewSocialRepository
 import com.example.data.MultiplayerRepository
 import com.example.data.SettingsStore
 import com.example.game.AppScreen
 import com.example.game.GameMode
+import com.example.ui.screens.FriendsScreen
 import com.example.ui.screens.GameScreen
 import com.example.ui.screens.LobbyScreen
 import com.example.ui.screens.MultiplayerLobbyScreen
 import com.example.ui.theme.TimberFiveTheme
 import com.example.viewmodel.GameViewModel
 import com.example.viewmodel.MultiplayerViewModel
+import com.example.viewmodel.SocialViewModel
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
@@ -94,6 +98,9 @@ fun TimberFiveApp() {
                     offlineGameVm.startOfflineMatch(guestName)
                     screen = AppScreen.Game(GameMode.OFFLINE_BOT)
                 },
+                onOpenFriends = {
+                    screen = AppScreen.Friends
+                },
                 onOpenMultiplayerLobby = {
                     if (currentUser != null) {
                         screen = AppScreen.MultiplayerLobby
@@ -108,6 +115,65 @@ fun TimberFiveApp() {
                     screen = AppScreen.MultiplayerLobby
                 },
             )
+        }
+
+        is AppScreen.Friends -> {
+            val user = currentUser
+            if (user != null) {
+                val uid = user.uid
+                val displayName = user.displayName?.takeIf { it.isNotBlank() } ?: guestName
+                key("friends_live_$uid") {
+                    val socialVm: SocialViewModel = viewModel(
+                        key = "social_live_$uid",
+                        factory = viewModelFactory {
+                            initializer {
+                                val app = checkNotNull(this[APPLICATION_KEY])
+                                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                                SocialViewModel(
+                                    socialRepository = FirestoreSocialRepository(db),
+                                    multiplayerRepository = MultiplayerRepository(db),
+                                    currentUserId = uid,
+                                    displayName = displayName,
+                                    email = user.email,
+                                )
+                            }
+                        },
+                    )
+                    FriendsScreen(
+                        viewModel = socialVm,
+                        onBack = { screen = AppScreen.Lobby },
+                        onEnterMatch = { room ->
+                            screen = AppScreen.Game(GameMode.MULTIPLAYER, matchId = room.id)
+                        },
+                        onOpenMultiplayerLobby = {
+                            screen = AppScreen.MultiplayerLobby
+                        },
+                    )
+                }
+            } else {
+                key("friends_preview_$guestName") {
+                    val socialVm: SocialViewModel = viewModel(
+                        key = "social_preview_$guestName",
+                        factory = viewModelFactory {
+                            initializer {
+                                SocialViewModel(
+                                    socialRepository = LocalPreviewSocialRepository(guestName),
+                                    multiplayerRepository = null,
+                                    currentUserId = "preview_local",
+                                    displayName = guestName,
+                                    email = null,
+                                )
+                            }
+                        },
+                    )
+                    FriendsScreen(
+                        viewModel = socialVm,
+                        onBack = { screen = AppScreen.Lobby },
+                        onEnterMatch = { screen = AppScreen.Lobby },
+                        onOpenMultiplayerLobby = { screen = AppScreen.Lobby },
+                    )
+                }
+            }
         }
 
         is AppScreen.MultiplayerLobby -> {
@@ -132,8 +198,25 @@ fun TimberFiveApp() {
                             }
                         },
                     )
+                    val socialVm: SocialViewModel = viewModel(
+                        key = "social_live_$uid",
+                        factory = viewModelFactory {
+                            initializer {
+                                val app = checkNotNull(this[APPLICATION_KEY])
+                                val db = FirebaseFirestore.getInstance(app.getString(R.string.firestore_database_id))
+                                SocialViewModel(
+                                    socialRepository = FirestoreSocialRepository(db),
+                                    multiplayerRepository = MultiplayerRepository(db),
+                                    currentUserId = uid,
+                                    displayName = displayName,
+                                    email = user.email,
+                                )
+                            }
+                        },
+                    )
                     MultiplayerLobbyScreen(
                         viewModel = mpVm,
+                        socialViewModel = socialVm,
                         onBack = { screen = AppScreen.Lobby },
                         onEnterMatch = { room ->
                             screen = AppScreen.Game(GameMode.MULTIPLAYER, matchId = room.id)

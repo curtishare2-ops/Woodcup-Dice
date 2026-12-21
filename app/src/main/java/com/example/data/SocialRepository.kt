@@ -1,5 +1,6 @@
 package com.example.data
 
+import android.content.Context
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -16,6 +17,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.random.Random
 
 /**
@@ -265,7 +268,7 @@ class FirestoreSocialRepository(
             if (existingSnap.exists()) {
                 val existing = existingSnap.toObject(Friendship::class.java)
                 return if (existing?.statusEnum() == FriendshipStatus.ACCEPTED) {
-                    FriendLookupFeedback.Accepted(target.displayName)
+                    FriendLookupFeedback.Duplicate(target.displayName, target.friendCode)
                 } else {
                     FriendLookupFeedback.Pending(target.displayName)
                 }
@@ -394,55 +397,60 @@ class FirestoreSocialRepository(
 }
 
 /**
- * Offline guest preview implementation so the full Friends, Friend Code, Add Friend feedback,
- * and Incoming Invite UI can be exercised in the preview before signing in with Google.
+ * Offline guest preview implementation backed by SharedPreferences ("localStorage" equivalent)
+ * so added friends persist across app restarts and the full Friend Code, Add Friend, and
+ * Invite to Game flow can be tested immediately without Firebase sign-in.
  */
 class LocalPreviewSocialRepository(
+    context: Context? = null,
     guestName: String,
 ) : SocialRepository {
     override val isPreviewMode: Boolean = true
-    override val localFriendCode: String = deriveFriendCode("preview_${guestName.lowercase()}")
 
-    private val friendsFlow = MutableStateFlow(
-        listOf(
-            FriendEntry(
-                friendshipId = "preview_clara",
-                friendUid = "preview_uid_clara",
-                displayName = "Clara Vance",
-                friendCode = "WD-4821",
-                status = FriendshipStatus.ACCEPTED,
-                isIncomingRequest = false,
-                presence = FriendPresence.ONLINE,
-            ),
-            FriendEntry(
-                friendshipId = "preview_arthur",
-                friendUid = "preview_uid_arthur",
-                displayName = "Arthur Hale",
-                friendCode = "WD-7315",
-                status = FriendshipStatus.ACCEPTED,
-                isIncomingRequest = false,
-                presence = FriendPresence.IN_GAME,
-            ),
-            FriendEntry(
-                friendshipId = "preview_nora",
-                friendUid = "preview_uid_nora",
-                displayName = "Nora Bell",
-                friendCode = "WD-2190",
-                status = FriendshipStatus.PENDING,
-                isIncomingRequest = true,
-                presence = FriendPresence.ONLINE,
-            ),
-            FriendEntry(
-                friendshipId = "preview_milo",
-                friendUid = "preview_uid_milo",
-                displayName = "Milo Grant",
-                friendCode = "WD-6044",
-                status = FriendshipStatus.ACCEPTED,
-                isIncomingRequest = false,
-                presence = FriendPresence.OFFLINE,
-            ),
-        )
+    private val prefs = context?.applicationContext?.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    override val localFriendCode: String = run {
+        val saved = prefs?.getString(KEY_MY_CODE, null)
+        if (!saved.isNullOrBlank()) {
+            saved
+        } else {
+            val generated = deriveFriendCode("woodcup_local_${guestName.lowercase().ifBlank { "player" }}")
+            prefs?.edit()?.putString(KEY_MY_CODE, generated)?.apply()
+            generated
+        }
+    }
+
+    private val defaultSeedFriends = listOf(
+        FriendEntry(
+            friendshipId = "preview_clara",
+            friendUid = "preview_uid_clara",
+            displayName = "Clara Vance",
+            friendCode = "WD-4821",
+            status = FriendshipStatus.ACCEPTED,
+            isIncomingRequest = false,
+            presence = FriendPresence.ONLINE,
+        ),
+        FriendEntry(
+            friendshipId = "preview_arthur",
+            friendUid = "preview_uid_arthur",
+            displayName = "Arthur Hale",
+            friendCode = "WD-7315",
+            status = FriendshipStatus.ACCEPTED,
+            isIncomingRequest = false,
+            presence = FriendPresence.IN_GAME,
+        ),
+        FriendEntry(
+            friendshipId = "preview_milo",
+            friendUid = "preview_uid_milo",
+            displayName = "Milo Grant",
+            friendCode = "WD-6044",
+            status = FriendshipStatus.ACCEPTED,
+            isIncomingRequest = false,
+            presence = FriendPresence.OFFLINE,
+        ),
     )
+
+    private val friendsFlow = MutableStateFlow(loadPersistedFriends())
 
     private val invitesFlow = MutableStateFlow(
         listOf(
@@ -454,19 +462,77 @@ class LocalPreviewSocialRepository(
                 toUid = "preview_local",
                 toName = guestName,
                 matchId = "preview_match_1",
-                roomCode = "PRV821",
+                roomCode = "WD8214",
                 status = GameInviteStatus.PENDING.wireValue,
             )
         )
     )
 
-    private val lookupPool = mapOf(
-        "WD-8842" to ("Elena Brooks" to "WD-8842"),
-        "elena" to ("Elena Brooks" to "WD-8842"),
-        "elena@example.com" to ("Elena Brooks" to "WD-8842"),
-        "WD-5519" to ("Julian Cross" to "WD-5519"),
-        "julian" to ("Julian Cross" to "WD-5519"),
+    private data class DemoCandidate(
+        val displayName: String,
+        val friendCode: String,
+        val presence: FriendPresence,
     )
+
+    private val lookupPool = mapOf(
+        "WD-1001" to DemoCandidate("Elena Brooks", "WD-1001", FriendPresence.ONLINE),
+        "elena" to DemoCandidate("Elena Brooks", "WD-1001", FriendPresence.ONLINE),
+        "elena@example.com" to DemoCandidate("Elena Brooks", "WD-1001", FriendPresence.ONLINE),
+        "WD-2042" to DemoCandidate("Julian Cross", "WD-2042", FriendPresence.ONLINE),
+        "julian" to DemoCandidate("Julian Cross", "WD-2042", FriendPresence.ONLINE),
+        "julian@example.com" to DemoCandidate("Julian Cross", "WD-2042", FriendPresence.ONLINE),
+        "WD-3088" to DemoCandidate("Theo Harper", "WD-3088", FriendPresence.OFFLINE),
+        "theo" to DemoCandidate("Theo Harper", "WD-3088", FriendPresence.OFFLINE),
+        // Preserve previously mentioned demo aliases
+        "WD-8842" to DemoCandidate("Elena Brooks", "WD-8842", FriendPresence.ONLINE),
+        "WD-5519" to DemoCandidate("Julian Cross", "WD-5519", FriendPresence.ONLINE),
+    )
+
+    private fun loadPersistedFriends(): List<FriendEntry> {
+        val raw = prefs?.getString(KEY_FRIENDS_JSON, null) ?: return defaultSeedFriends
+        return try {
+            val arr = JSONArray(raw)
+            val parsed = buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    add(
+                        FriendEntry(
+                            friendshipId = obj.optString("friendshipId", "preview_$i"),
+                            friendUid = obj.optString("friendUid", "preview_uid_$i"),
+                            displayName = obj.optString("displayName", "Friend"),
+                            friendCode = obj.optString("friendCode", "WD-0000"),
+                            status = FriendshipStatus.fromWire(obj.optString("status", FriendshipStatus.ACCEPTED.wireValue)),
+                            isIncomingRequest = obj.optBoolean("isIncomingRequest", false),
+                            presence = FriendPresence.fromWire(obj.optString("presence", FriendPresence.ONLINE.wireValue)),
+                        )
+                    )
+                }
+            }
+            parsed
+        } catch (_: Exception) {
+            defaultSeedFriends
+        }
+    }
+
+    private fun saveFriends(list: List<FriendEntry>) {
+        friendsFlow.value = list
+        if (prefs == null) return
+        val arr = JSONArray()
+        list.forEach { entry ->
+            arr.put(
+                JSONObject().apply {
+                    put("friendshipId", entry.friendshipId)
+                    put("friendUid", entry.friendUid)
+                    put("displayName", entry.displayName)
+                    put("friendCode", entry.friendCode)
+                    put("status", entry.status.wireValue)
+                    put("isIncomingRequest", entry.isIncomingRequest)
+                    put("presence", entry.presence.wireValue)
+                }
+            )
+        }
+        prefs.edit().putString(KEY_FRIENDS_JSON, arr.toString()).apply()
+    }
 
     override suspend fun publishPresence(
         displayName: String,
@@ -486,49 +552,54 @@ class LocalPreviewSocialRepository(
     ): FriendLookupFeedback {
         val trimmed = query.trim()
         if (trimmed.isBlank()) {
-            return FriendLookupFeedback.Error("Enter a Friend Code (e.g. WD-8842), email, or username.")
+            return FriendLookupFeedback.Error("Enter a Friend Code (e.g., WD-1001).")
         }
         val code = normalizeFriendCodeOrNull(trimmed)
-        if (code == localFriendCode) {
-            return FriendLookupFeedback.Error("That's your own Friend Code! Share it with a friend.")
+        val upper = trimmed.uppercase()
+        if (code == localFriendCode || upper == localFriendCode) {
+            return FriendLookupFeedback.Error("You can't add your own Friend Code ($localFriendCode).")
         }
         val existing = friendsFlow.value.firstOrNull {
-            (code != null && it.friendCode == code) || it.displayName.equals(trimmed, ignoreCase = true)
+            (code != null && it.friendCode.equals(code, ignoreCase = true)) ||
+                it.friendCode.equals(upper, ignoreCase = true) ||
+                it.displayName.equals(trimmed, ignoreCase = true)
         }
         if (existing != null) {
             return if (existing.status == FriendshipStatus.ACCEPTED) {
-                FriendLookupFeedback.Accepted(existing.displayName)
+                FriendLookupFeedback.Duplicate(existing.displayName, existing.friendCode)
             } else {
                 FriendLookupFeedback.Pending(existing.displayName)
             }
         }
-        val match = lookupPool[code] ?: lookupPool[trimmed.lowercase()]
-            ?: return FriendLookupFeedback.NotFound(trimmed)
+        val match = (code?.let { lookupPool[it] }) ?: lookupPool[upper] ?: lookupPool[trimmed.lowercase()]
+            ?: return FriendLookupFeedback.NotFound(upper)
 
         val newEntry = FriendEntry(
-            friendshipId = "preview_${Random.nextInt(10000, 99999)}",
-            friendUid = "preview_uid_${match.second}",
-            displayName = match.first,
-            friendCode = match.second,
-            status = FriendshipStatus.PENDING,
+            friendshipId = "preview_${match.friendCode.replace("-", "_")}_${Random.nextInt(100, 999)}",
+            friendUid = "preview_uid_${match.friendCode}",
+            displayName = match.displayName,
+            friendCode = match.friendCode,
+            status = FriendshipStatus.ACCEPTED,
             isIncomingRequest = false,
-            presence = FriendPresence.ONLINE,
+            presence = match.presence,
         )
-        friendsFlow.value = listOf(newEntry) + friendsFlow.value
-        return FriendLookupFeedback.RequestSent(match.first, match.second)
+        saveFriends(listOf(newEntry) + friendsFlow.value)
+        return FriendLookupFeedback.Added(match.displayName, match.friendCode)
     }
 
     override suspend fun acceptFriendRequest(friendshipId: String): Result<Unit> {
-        friendsFlow.value = friendsFlow.value.map {
-            if (it.friendshipId == friendshipId) {
-                it.copy(status = FriendshipStatus.ACCEPTED, isIncomingRequest = false)
-            } else it
-        }
+        saveFriends(
+            friendsFlow.value.map {
+                if (it.friendshipId == friendshipId) {
+                    it.copy(status = FriendshipStatus.ACCEPTED, isIncomingRequest = false)
+                } else it
+            }
+        )
         return Result.success(Unit)
     }
 
     override suspend fun removeOrDeclineFriendship(friendshipId: String): Result<Unit> {
-        friendsFlow.value = friendsFlow.value.filterNot { it.friendshipId == friendshipId }
+        saveFriends(friendsFlow.value.filterNot { it.friendshipId == friendshipId })
         return Result.success(Unit)
     }
 
@@ -557,6 +628,10 @@ class LocalPreviewSocialRepository(
     }
 
     companion object {
+        private const val PREFS_NAME = "woodcup_friends_prefs"
+        private const val KEY_FRIENDS_JSON = "saved_friends_json"
+        private const val KEY_MY_CODE = "local_friend_code"
+        val DEMO_CODES: List<String> = listOf("WD-1001", "WD-2042", "WD-3088")
         val emptyInvitesFlow: Flow<List<GameInvite>> = flowOf(emptyList())
     }
 }

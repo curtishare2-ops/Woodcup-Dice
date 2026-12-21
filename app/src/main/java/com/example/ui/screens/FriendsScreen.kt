@@ -43,12 +43,14 @@ fun FriendsScreen(
     viewModel: SocialViewModel,
     onBack: () -> Unit,
     onEnterMatch: (MatchRoom) -> Unit,
+    onPlayDemoMatch: (String) -> Unit,
     onOpenMultiplayerLobby: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
 
     val friends by viewModel.friends.collectAsStateWithLifecycle()
     val invites by viewModel.incomingInvites.collectAsStateWithLifecycle()
+    val pendingOutgoingInvite by viewModel.pendingOutgoingInvite.collectAsStateWithLifecycle()
     val feedback by viewModel.lookupFeedback.collectAsStateWithLifecycle()
     val busy by viewModel.busy.collectAsStateWithLifecycle()
     val toast by viewModel.toastMessage.collectAsStateWithLifecycle()
@@ -88,12 +90,16 @@ fun FriendsScreen(
                     Spacer(Modifier.width(4.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Friends & Invites",
+                            text = "Friends & Codes",
                             style = MaterialTheme.typography.titleLarge,
                             color = BrassBright,
                         )
                         Text(
-                            text = viewModel.displayName,
+                            text = if (viewModel.isPreviewMode) {
+                                "${viewModel.displayName} • Local Demo Mode"
+                            } else {
+                                viewModel.displayName
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = ParchmentMid,
                             maxLines = 1,
@@ -131,6 +137,7 @@ fun FriendsScreen(
                     isPreviewMode = viewModel.isPreviewMode,
                     friends = friends,
                     incomingInvites = invites,
+                    pendingOutgoingInvite = pendingOutgoingInvite,
                     lookupFeedback = feedback,
                     busy = busy,
                     onSendFriendRequest = viewModel::sendFriendRequest,
@@ -140,15 +147,21 @@ fun FriendsScreen(
                         viewModel.inviteFriendToGame(
                             friend = friend,
                             existingWaitingRoom = null,
-                            onRoomReady = { room ->
+                            onRoomReady = {
                                 if (!viewModel.isPreviewMode) onOpenMultiplayerLobby()
                             },
                         )
                     },
+                    onSimulateAcceptInvite = { outgoing ->
+                        viewModel.cancelOutgoingInvite()
+                        onPlayDemoMatch(outgoing.friendName)
+                    },
+                    onCancelOutgoingInvite = viewModel::cancelOutgoingInvite,
                     onAcceptInvite = { invite ->
                         viewModel.acceptInvite(
                             invite = invite,
                             onEnterMatch = onEnterMatch,
+                            onPlayDemoMatch = onPlayDemoMatch,
                             onRequireSignIn = onBack,
                         )
                     },

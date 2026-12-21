@@ -3,9 +3,12 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +19,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -23,6 +28,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.rounded.PersonAdd
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -31,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -50,6 +57,8 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,6 +67,7 @@ import com.example.data.FriendLookupFeedback
 import com.example.data.FriendPresence
 import com.example.data.FriendshipStatus
 import com.example.data.GameInvite
+import com.example.data.LocalPreviewSocialRepository
 import com.example.data.MatchRoom
 import com.example.ui.theme.BrassBright
 import com.example.ui.theme.BrassDeep
@@ -71,6 +81,7 @@ import com.example.ui.theme.ParchmentLight
 import com.example.ui.theme.ParchmentMid
 import com.example.ui.theme.WalnutDark
 import com.example.ui.theme.WalnutDeep
+import com.example.viewmodel.OutgoingInviteRoom
 import kotlinx.coroutines.delay
 
 /**
@@ -394,21 +405,161 @@ fun PrivateRoomWaitingCard(
 }
 
 /**
- * Reusable Friends panel featuring shareable Friend Code, Add Friend search & feedback states,
- * Pending requests, Online/In-Game/Offline status dots, and quick Invite to Game buttons.
+ * Wooden waiting banner/room card displayed immediately after clicking "Invite to Game"
+ * next to a friend. In demo/offline preview mode it provides a quick "Simulate Accept" button
+ * that launches straight into a 3D match against that friend.
  */
+@Composable
+fun OutgoingInviteWaitingCard(
+    invite: OutgoingInviteRoom,
+    onSimulateAccept: () -> Unit,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800L)
+            copied = false
+        }
+    }
+
+    WoodPlankSurface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("outgoing_invite_waiting_card"),
+        cornerRadius = 18.dp,
+        borderColor = BrassBright,
+        borderWidth = 2.dp,
+        elevated = true,
+        showRivets = true,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    color = BrassBright,
+                    strokeWidth = 2.dp,
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (invite.isPreviewMode) "INVITE SENT • DEMO ROOM" else "INVITE SENT • PRIVATE ROOM",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BrassBright,
+                        letterSpacing = 1.sp,
+                    )
+                    Text(
+                        text = "Waiting for ${invite.friendName} (${invite.friendCode})…",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = ParchmentLight,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(WalnutDeep)
+                        .border(1.dp, BrassPrimary, RoundedCornerShape(8.dp))
+                        .clickable {
+                            clipboard.setText(AnnotatedString(invite.roomCode))
+                            copied = true
+                        }
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .testTag("copy_outgoing_room_code"),
+                ) {
+                    Text(
+                        text = if (copied) "Copied!" else invite.roomCode,
+                        fontFamily = JetBrainsMono,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = BrassBright,
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (invite.isPreviewMode) {
+                    RivetedPlankButton(
+                        onClick = onSimulateAccept,
+                        variant = PlankButtonVariant.EMERALD_FELT,
+                        testTag = "simulate_friend_accept_button",
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PlayArrow,
+                                contentDescription = null,
+                                tint = BrassBright,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = "Simulate Accept",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = ParchmentLight,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                TextButton(
+                    onClick = onCancel,
+                    modifier = Modifier.testTag("cancel_outgoing_invite_button"),
+                ) {
+                    Text("Cancel Invite", color = Color(0xFFFFB4AB))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Reusable Friends & Codes panel featuring:
+ * 1. Your Friend Code in bold gold/brass with working Copy -> "Copied!" confirmation.
+ * 2. Add Friend by Code input (auto-trim + uppercase) paired with prominent "Add Friend" button.
+ * 3. Friends List with display name, Friend Code, green/gray status dot, and "Invite to Game".
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun FriendsPanel(
     friendCode: String,
     isPreviewMode: Boolean,
     friends: List<FriendEntry>,
     incomingInvites: List<GameInvite>,
+    pendingOutgoingInvite: OutgoingInviteRoom? = null,
     lookupFeedback: FriendLookupFeedback?,
     busy: Boolean,
-    onSendFriendRequest: (String) -> Unit,
+    onSendFriendRequest: (String, () -> Unit) -> Unit,
     onAcceptFriend: (FriendEntry) -> Unit,
     onDeclineOrRemoveFriend: (FriendEntry) -> Unit,
     onInviteFriend: (FriendEntry) -> Unit,
+    onSimulateAcceptInvite: (OutgoingInviteRoom) -> Unit = {},
+    onCancelOutgoingInvite: () -> Unit = {},
     onAcceptInvite: (GameInvite) -> Unit,
     onDeclineInvite: (GameInvite) -> Unit,
     onClearFeedback: () -> Unit,
@@ -429,25 +580,24 @@ fun FriendsPanel(
     val pendingOutgoing = friends.filter { it.status == FriendshipStatus.PENDING && !it.isIncomingRequest }
     val acceptedFriends = friends.filter { it.status == FriendshipStatus.ACCEPTED }
 
+    val submitFriendCode = {
+        val cleaned = query.trim().uppercase()
+        onSendFriendRequest(cleaned) {
+            query = ""
+        }
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        if (isPreviewMode) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(WalnutDeep.copy(alpha = 0.85f))
-                    .border(1.dp, BrassPrimary.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                Text(
-                    text = "Preview Mode • Try adding WD-8842 (Elena) or sign in with Google for live friends & invites.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = BrassBright,
-                )
-            }
+        // Outgoing Invite Waiting Card (opens right after clicking "Invite to Game")
+        pendingOutgoingInvite?.let { outgoing ->
+            OutgoingInviteWaitingCard(
+                invite = outgoing,
+                onSimulateAccept = { onSimulateAcceptInvite(outgoing) },
+                onCancel = onCancelOutgoingInvite,
+            )
         }
 
         // Incoming game invite banners
@@ -460,11 +610,12 @@ fun FriendsPanel(
             )
         }
 
-        // Shareable Friend Code Nameplate
+        // 1. Your Friend Code Nameplate (Bold gold/brass + Copy -> "Copied!")
         WoodPlankSurface(
             modifier = Modifier.fillMaxWidth(),
             cornerRadius = 16.dp,
-            borderColor = BrassPrimary,
+            borderColor = BrassBright,
+            borderWidth = 1.6.dp,
             showRivets = true,
         ) {
             Row(
@@ -477,16 +628,17 @@ fun FriendsPanel(
                     Text(
                         text = "YOUR FRIEND CODE",
                         style = MaterialTheme.typography.labelSmall,
-                        color = BrassBright,
-                        letterSpacing = 1.sp,
+                        color = ParchmentMid.copy(alpha = 0.85f),
+                        letterSpacing = 1.2.sp,
                     )
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = friendCode,
                         fontFamily = JetBrainsMono,
-                        fontSize = 22.sp,
+                        fontSize = 24.sp,
                         fontWeight = FontWeight.Bold,
-                        color = ParchmentLight,
-                        letterSpacing = 2.sp,
+                        color = BrassBright,
+                        letterSpacing = 2.5.sp,
                         modifier = Modifier.testTag("my_friend_code_text"),
                     )
                 }
@@ -495,27 +647,32 @@ fun FriendsPanel(
                         clipboard.setText(AnnotatedString(friendCode))
                         codeCopied = true
                     },
-                    borderColor = BrassPrimary,
+                    borderColor = if (codeCopied) Color(0xFF4ADE80) else BrassBright,
                     testTag = "copy_friend_code_button",
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
                 ) {
                     Icon(
                         imageVector = if (codeCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
                         contentDescription = "Copy friend code",
-                        tint = BrassBright,
+                        tint = if (codeCopied) Color(0xFF4ADE80) else BrassBright,
                         modifier = Modifier.size(18.dp),
                     )
-                    Spacer(Modifier.width(5.dp))
-                    Text(if (codeCopied) "Copied!" else "Copy")
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (codeCopied) "Copied!" else "Copy",
+                        color = if (codeCopied) Color(0xFF4ADE80) else BrassBright,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
             }
         }
 
-        // Add Friend Input + Feedback Pill
+        // 2. Add Friend by Code (explicit input + prominent "Add Friend" button right next to it)
         WoodPlankSurface(
             modifier = Modifier.fillMaxWidth(),
             cornerRadius = 16.dp,
-            borderColor = CedarTrim,
+            borderColor = BrassPrimary,
+            borderWidth = 1.5.dp,
         ) {
             Column(
                 modifier = Modifier
@@ -523,10 +680,10 @@ fun FriendsPanel(
                     .padding(14.dp),
             ) {
                 Text(
-                    text = "ADD A FRIEND",
+                    text = "ADD FRIEND BY CODE",
                     style = MaterialTheme.typography.labelSmall,
                     color = BrassBright,
-                    letterSpacing = 1.sp,
+                    letterSpacing = 1.1.sp,
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(
@@ -536,17 +693,33 @@ fun FriendsPanel(
                 ) {
                     OutlinedTextField(
                         value = query,
-                        onValueChange = {
-                            query = it.take(64)
+                        onValueChange = { raw ->
+                            query = raw.uppercase().take(64)
                             if (lookupFeedback != null) onClearFeedback()
                         },
-                        placeholder = { Text("WD-4821, email, or name") },
+                        placeholder = {
+                            Text(
+                                text = "Enter code (e.g., WD-1234)",
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            capitalization = KeyboardCapitalization.Characters,
+                            imeAction = ImeAction.Done,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { if (!busy && query.isNotBlank()) submitFriendCode() },
+                        ),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = BrassPrimary,
+                            focusedBorderColor = BrassBright,
                             unfocusedBorderColor = CedarTrim,
                             focusedTextColor = ParchmentLight,
                             unfocusedTextColor = ParchmentLight,
+                            focusedPlaceholderColor = ParchmentMid.copy(alpha = 0.55f),
+                            unfocusedPlaceholderColor = ParchmentMid.copy(alpha = 0.55f),
                             cursorColor = BrassBright,
                         ),
                         shape = RoundedCornerShape(12.dp),
@@ -555,30 +728,91 @@ fun FriendsPanel(
                             .testTag("add_friend_input"),
                     )
                     RivetedPlankButton(
-                        onClick = { onSendFriendRequest(query) },
-                        enabled = !busy && query.isNotBlank(),
+                        onClick = submitFriendCode,
+                        enabled = !busy,
                         variant = PlankButtonVariant.OAK_BRASS,
                         testTag = "add_friend_button",
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 14.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PersonAdd,
-                            contentDescription = "Send friend request",
-                            tint = ParchmentLight,
-                            modifier = Modifier.size(18.dp),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PersonAdd,
+                                contentDescription = "Add Friend",
+                                tint = ParchmentLight,
+                                modifier = Modifier.size(17.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Add Friend",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = ParchmentLight,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                // Helpful demo hint & one-tap test code chips in preview/offline mode
+                if (isPreviewMode) {
+                    Spacer(Modifier.height(8.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = "Demo codes to test:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ParchmentMid.copy(alpha = 0.78f),
+                            modifier = Modifier.align(Alignment.CenterVertically),
                         )
-                        Spacer(Modifier.width(5.dp))
-                        Text("Add", style = MaterialTheme.typography.labelLarge, color = ParchmentLight, fontWeight = FontWeight.Bold)
+                        LocalPreviewSocialRepository.DEMO_CODES.forEach { demoCode ->
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(WalnutDeep.copy(alpha = 0.9f))
+                                    .border(1.dp, BrassPrimary.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        query = demoCode
+                                        if (lookupFeedback != null) onClearFeedback()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("demo_code_chip_$demoCode"),
+                            ) {
+                                Text(
+                                    text = demoCode,
+                                    fontFamily = JetBrainsMono,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = BrassBright,
+                                )
+                            }
+                        }
                     }
                 }
 
                 lookupFeedback?.let { fb ->
                     Spacer(Modifier.height(8.dp))
                     val (label, bgCol, textCol) = when (fb) {
+                        is FriendLookupFeedback.Added -> Triple(
+                            "Added ${fb.displayName} (${fb.friendCode}) to your Friends List!",
+                            FeltEmerald.copy(alpha = 0.85f),
+                            BrassBright,
+                        )
                         is FriendLookupFeedback.RequestSent -> Triple(
                             "Request Sent to ${fb.displayName} (${fb.friendCode})",
                             FeltEmerald.copy(alpha = 0.65f),
                             ParchmentLight,
+                        )
+                        is FriendLookupFeedback.Duplicate -> Triple(
+                            "${fb.displayName} (${fb.friendCode}) is already in your Friends List.",
+                            Color(0xFF6B4E1A),
+                            BrassBright,
                         )
                         is FriendLookupFeedback.Pending -> Triple(
                             "Pending • Request already open with ${fb.displayName}",
@@ -606,8 +840,8 @@ fun FriendsPanel(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(10.dp))
                             .background(bgCol)
-                            .border(1.dp, textCol.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-                            .padding(horizontal = 10.dp, vertical = 7.dp)
+                            .border(1.dp, textCol.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
                             .testTag("add_friend_feedback"),
                     ) {
                         Text(label, style = MaterialTheme.typography.labelMedium, color = textCol)

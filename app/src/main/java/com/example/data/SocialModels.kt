@@ -140,7 +140,9 @@ data class FriendEntry(
 )
 
 sealed interface FriendLookupFeedback {
+    data class Added(val displayName: String, val friendCode: String) : FriendLookupFeedback
     data class RequestSent(val displayName: String, val friendCode: String) : FriendLookupFeedback
+    data class Duplicate(val displayName: String, val friendCode: String) : FriendLookupFeedback
     data class Pending(val displayName: String) : FriendLookupFeedback
     data class Accepted(val displayName: String) : FriendLookupFeedback
     data class NotFound(val query: String) : FriendLookupFeedback

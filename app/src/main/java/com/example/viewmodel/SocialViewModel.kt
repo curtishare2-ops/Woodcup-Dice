@@ -19,6 +19,14 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+data class OutgoingInviteRoom(
+    val matchId: String,
+    val roomCode: String,
+    val friendName: String,
+    val friendCode: String,
+    val isPreviewMode: Boolean,
+)
+
 class SocialViewModel(
     val socialRepository: SocialRepository,
     private val multiplayerRepository: MultiplayerRepository?,
@@ -38,6 +46,9 @@ class SocialViewModel(
 
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _pendingOutgoingInvite = MutableStateFlow<OutgoingInviteRoom?>(null)
+    val pendingOutgoingInvite: StateFlow<OutgoingInviteRoom?> = _pendingOutgoingInvite.asStateFlow()
 
     val friends: StateFlow<List<FriendEntry>> =
         socialRepository.observeFriends(currentUserId)
@@ -81,7 +92,7 @@ class SocialViewModel(
         }
     }
 
-    fun sendFriendRequest(query: String) {
+    fun sendFriendRequest(query: String, onAddedOrSent: (() -> Unit)? = null) {
         if (_busy.value) return
         _busy.value = true
         _lookupFeedback.value = null
@@ -93,6 +104,9 @@ class SocialViewModel(
             )
             _busy.value = false
             _lookupFeedback.value = feedback
+            if (feedback is FriendLookupFeedback.Added || feedback is FriendLookupFeedback.RequestSent) {
+                onAddedOrSent?.invoke()
+            }
         }
     }
 
@@ -125,6 +139,7 @@ class SocialViewModel(
 
     /**
      * Creates (or reuses) a private waiting room and sends a game invite to [friend].
+     * Always opens a wooden waiting card showing the friend's name.
      */
     fun inviteFriendToGame(
         friend: FriendEntry,
@@ -141,13 +156,20 @@ class SocialViewModel(
                     hostName = displayName,
                     memberUids = listOf(currentUserId),
                     status = "waiting",
-                    roomCode = "PRV${(100..999).random()}",
+                    roomCode = "WD${(1000..9999).random()}",
                     openLobby = false,
                     currentTurnUid = currentUserId,
                 )
                 socialRepository.sendGameInvite(friend, previewRoom.id, previewRoom.roomCode, displayName)
                 _busy.value = false
-                _toastMessage.value = "Invite sent to ${friend.displayName} • Code ${previewRoom.roomCode} (Preview)"
+                _pendingOutgoingInvite.value = OutgoingInviteRoom(
+                    matchId = previewRoom.id,
+                    roomCode = previewRoom.roomCode,
+                    friendName = friend.displayName,
+                    friendCode = friend.friendCode,
+                    isPreviewMode = true,
+                )
+                _toastMessage.value = "Invite sent to ${friend.displayName} • Code ${previewRoom.roomCode}"
                 onRoomReady(previewRoom)
                 return@launch
             }
@@ -172,6 +194,13 @@ class SocialViewModel(
             )
             _busy.value = false
             inviteRes.onSuccess {
+                _pendingOutgoingInvite.value = OutgoingInviteRoom(
+                    matchId = room.id,
+                    roomCode = room.roomCode,
+                    friendName = friend.displayName,
+                    friendCode = friend.friendCode,
+                    isPreviewMode = false,
+                )
                 _toastMessage.value = "Invite sent to ${friend.displayName}! Room ${room.roomCode}"
                 onRoomReady(room)
             }.onFailure {
@@ -180,17 +209,21 @@ class SocialViewModel(
         }
     }
 
+    fun cancelOutgoingInvite() {
+        _pendingOutgoingInvite.value = null
+    }
+
     fun acceptInvite(
         invite: GameInvite,
         onEnterMatch: (MatchRoom) -> Unit,
+        onPlayDemoMatch: (String) -> Unit,
         onRequireSignIn: () -> Unit,
     ) {
         if (_busy.value) return
         if (isPreviewMode || multiplayerRepository == null) {
             viewModelScope.launch {
                 socialRepository.respondToInvite(invite.id, accept = true)
-                _toastMessage.value = "Sign in with Google to join ${invite.fromName}'s live table!"
-                onRequireSignIn()
+                onPlayDemoMatch(invite.fromName)
             }
             return
         }

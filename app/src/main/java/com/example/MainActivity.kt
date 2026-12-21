@@ -145,19 +145,27 @@ fun TimberFiveApp() {
                         onEnterMatch = { room ->
                             screen = AppScreen.Game(GameMode.MULTIPLAYER, matchId = room.id)
                         },
+                        onPlayDemoMatch = { friendName ->
+                            offlineGameVm.startOfflineMatch(guestName, opponentName = friendName)
+                            screen = AppScreen.Game(GameMode.OFFLINE_BOT)
+                        },
                         onOpenMultiplayerLobby = {
                             screen = AppScreen.MultiplayerLobby
                         },
                     )
                 }
             } else {
-                key("friends_preview_$guestName") {
+                key("friends_preview_local") {
                     val socialVm: SocialViewModel = viewModel(
-                        key = "social_preview_$guestName",
+                        key = "social_preview_local",
                         factory = viewModelFactory {
                             initializer {
+                                val app = checkNotNull(this[APPLICATION_KEY])
                                 SocialViewModel(
-                                    socialRepository = LocalPreviewSocialRepository(guestName),
+                                    socialRepository = LocalPreviewSocialRepository(
+                                        context = app.applicationContext,
+                                        guestName = guestName,
+                                    ),
                                     multiplayerRepository = null,
                                     currentUserId = "preview_local",
                                     displayName = guestName,
@@ -170,6 +178,10 @@ fun TimberFiveApp() {
                         viewModel = socialVm,
                         onBack = { screen = AppScreen.Lobby },
                         onEnterMatch = { screen = AppScreen.Lobby },
+                        onPlayDemoMatch = { friendName ->
+                            offlineGameVm.startOfflineMatch(guestName, opponentName = friendName)
+                            screen = AppScreen.Game(GameMode.OFFLINE_BOT)
+                        },
                         onOpenMultiplayerLobby = { screen = AppScreen.Lobby },
                     )
                 }

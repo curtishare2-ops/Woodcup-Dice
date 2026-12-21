@@ -32,6 +32,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -98,6 +99,7 @@ fun MultiplayerLobbyScreen(
 
     val friends by socialViewModel.friends.collectAsStateWithLifecycle()
     val incomingInvites by socialViewModel.incomingInvites.collectAsStateWithLifecycle()
+    val pendingOutgoingInvite by socialViewModel.pendingOutgoingInvite.collectAsStateWithLifecycle()
     val lookupFeedback by socialViewModel.lookupFeedback.collectAsStateWithLifecycle()
     val socialBusy by socialViewModel.busy.collectAsStateWithLifecycle()
     val socialToast by socialViewModel.toastMessage.collectAsStateWithLifecycle()
@@ -170,10 +172,30 @@ fun MultiplayerLobbyScreen(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    CarvedWoodButton(
+                        onClick = { selectedTab = if (selectedTab == 1) 0 else 1 },
+                        borderColor = BrassBright,
+                        testTag = "multiplayer_header_friends_button",
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (selectedTab == 1) Icons.Rounded.Groups else Icons.Rounded.PersonAdd,
+                            contentDescription = "Open Friends & Codes",
+                            tint = BrassBright,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (selectedTab == 1) "Rooms" else "Friends",
+                            color = BrassBright,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
 
-            // Segmented wooden tab switcher: Rooms | Friends
+            // Segmented wooden tab switcher: Rooms | Friends & Codes
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -190,7 +212,7 @@ fun MultiplayerLobbyScreen(
                     modifier = Modifier.weight(1f),
                 )
                 LobbyTabPill(
-                    label = "Friends",
+                    label = "Friends & Codes",
                     selected = selectedTab == 1,
                     badgeCount = pendingBadgeCount,
                     testTag = "lobby_tab_friends",
@@ -250,6 +272,7 @@ fun MultiplayerLobbyScreen(
                         isPreviewMode = socialViewModel.isPreviewMode,
                         friends = friends,
                         incomingInvites = incomingInvites,
+                        pendingOutgoingInvite = pendingOutgoingInvite,
                         lookupFeedback = lookupFeedback,
                         busy = socialBusy || actionBusy,
                         onSendFriendRequest = socialViewModel::sendFriendRequest,
@@ -265,10 +288,12 @@ fun MultiplayerLobbyScreen(
                                 },
                             )
                         },
+                        onCancelOutgoingInvite = socialViewModel::cancelOutgoingInvite,
                         onAcceptInvite = { invite ->
                             socialViewModel.acceptInvite(
                                 invite = invite,
                                 onEnterMatch = onEnterMatch,
+                                onPlayDemoMatch = {},
                                 onRequireSignIn = onBack,
                             )
                         },
@@ -295,6 +320,7 @@ fun MultiplayerLobbyScreen(
                                 socialViewModel.acceptInvite(
                                     invite = invite,
                                     onEnterMatch = onEnterMatch,
+                                    onPlayDemoMatch = {},
                                     onRequireSignIn = onBack,
                                 )
                             },

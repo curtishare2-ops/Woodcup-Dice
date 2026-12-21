@@ -38,18 +38,19 @@ class GameViewModel(
     private var outcomeRecorded: Boolean = false
     private var rollAnimDeferred: CompletableDeferred<Unit>? = null
 
-    fun startOfflineMatch(playerName: String) {
+    fun startOfflineMatch(playerName: String, opponentName: String = "Bot 1") {
         cancelActiveJobs()
         activeRoom = null
         lastSeenRollNonce = 0L
         lastSubmittedRollNonce = 0L
         outcomeRecorded = false
         val cleanName = playerName.trim().take(24).ifBlank { "Player" }
+        val cleanOpponent = opponentName.trim().take(24).ifBlank { "Bot 1" }
         _uiState.update { prev ->
             MatchUiState(
                 mode = GameMode.OFFLINE_BOT,
                 localName = cleanName,
-                opponentName = "Bot 1",
+                opponentName = cleanOpponent,
                 localUid = "local_player",
                 opponentUid = "bot_1",
                 isLocalHost = true,

@@ -190,11 +190,11 @@ fun LobbyScreen(
                     }
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(8.dp))
 
                 // Custom Woodcup Emblem (leather dice cup + two tilted ivory dice)
                 WoodcupEmblem(
-                    modifier = Modifier.size(width = 168.dp, height = 152.dp),
+                    modifier = Modifier.size(width = 148.dp, height = 132.dp),
                 )
 
                 // Carved / Wood-Burned Title Treatment with warm gold/brass trim
@@ -203,7 +203,7 @@ fun LobbyScreen(
                     style = TextStyle(
                         fontFamily = PlayfairDisplay,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 40.sp,
+                        fontSize = 38.sp,
                         letterSpacing = 3.sp,
                         brush = Brush.verticalGradient(
                             colors = listOf(Color(0xFFFFEAB4), BrassPrimary, Color(0xFFA27328)),
@@ -221,7 +221,7 @@ fun LobbyScreen(
                     style = TextStyle(
                         fontFamily = PlayfairDisplay,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 26.sp,
+                        fontSize = 24.sp,
                         letterSpacing = 8.sp,
                         color = ParchmentLight,
                         shadow = Shadow(
@@ -233,7 +233,7 @@ fun LobbyScreen(
                     textAlign = TextAlign.Center,
                 )
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
 
                 // Engraved brass rule divider with center diamond
                 Row(
@@ -270,7 +270,7 @@ fun LobbyScreen(
                     textAlign = TextAlign.Center,
                 )
 
-                Spacer(Modifier.height(30.dp))
+                Spacer(Modifier.height(20.dp))
 
                 // Three Riveted Beveled Wooden Plank Action Buttons
                 Column(
@@ -391,10 +391,10 @@ fun LobbyScreen(
                         }
                     }
 
-                    // 3. Friends & Invites
+                    // 3. Friends & Codes (prominent brass-framed wooden button)
                     RivetedPlankButton(
                         onClick = onOpenFriends,
-                        variant = PlankButtonVariant.WALNUT_CARVED,
+                        variant = PlankButtonVariant.OAK_BRASS,
                         testTag = "open_friends_button",
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -407,15 +407,22 @@ fun LobbyScreen(
                                 imageVector = Icons.Rounded.People,
                                 contentDescription = null,
                                 tint = BrassBright,
-                                modifier = Modifier.size(22.dp),
+                                modifier = Modifier.size(24.dp),
                             )
-                            Spacer(Modifier.width(10.dp))
-                            Text(
-                                text = "Friends & Invites",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = ParchmentLight,
-                            )
+                            Spacer(Modifier.width(12.dp))
+                            Column(horizontalAlignment = Alignment.Start) {
+                                Text(
+                                    text = "Friends & Codes",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFFFF6E4),
+                                )
+                                Text(
+                                    text = "Your code • Add Friend • Invite to game",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color(0xFFF3DEC0).copy(alpha = 0.9f),
+                                )
+                            }
                         }
                     }
 
